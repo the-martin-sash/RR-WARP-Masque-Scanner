@@ -67,7 +67,7 @@ jobs:
             -DNL80211_SUPPORT=OFF -DDEBUG_SUPPORT=OFF -DLOG_SUPPORT=OFF -DDIGEST_SUPPORT=OFF \
             -DSOCKET_SUPPORT=OFF -DZLIB_SUPPORT=OFF -DIO_SUPPORT=OFF >/dev/null
           cmake --build /tmp/ucode/build -j"$(nproc)" >/dev/null
-          /tmp/ucode/build/ucode -c -o /tmp/luci.rrwms.uc \
+          /tmp/ucode/build/ucode -L /tmp/ucode/build -c -o /tmp/luci.rrwms.uc \
             luci-app-rrwms/root/usr/share/rpcd/ucode/luci.rrwms
           echo "ucode: backend compiles"
           # Shell scripts that run on the router.
@@ -144,8 +144,32 @@ jobs:
             build/*.ipk
             build/*.apk
 
-  test-release:
+  # The packages on real OpenWrt userspace: the official rootfs images for
+  # armsr-armv8 (aarch64, like Routerich) on a native arm64 runner. The
+  # container's own procd is not started; ubusd, netifd and rpcd are, which is
+  # what the package talks to.
+  router-test:
     needs: build
+    runs-on: ubuntu-24.04-arm
+    strategy:
+      fail-fast: false
+      matrix:
+        openwrt: [ '24.10.8', '25.12.7' ]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: packages
+          path: ./packages
+      - name: OpenWrt ${{ matrix.openwrt }} - install, register, scan, interface
+        run: |
+          docker run --rm --privileged --device /dev/net/tun \
+            -v "$PWD/packages:/pkgs:ro" -v "$PWD/tools/ci:/ci:ro" \
+            openwrt/rootfs:armsr-armv8-${{ matrix.openwrt }} \
+            /bin/sh /ci/router-test.sh /pkgs
+
+  test-release:
+    needs: [ build, router-test ]
     if: github.event_name == 'workflow_dispatch' || (github.event_name == 'push' && (github.ref == 'refs/heads/main' || github.ref == 'refs/heads/masque'))
     runs-on: ubuntu-24.04
     permissions:

@@ -58,11 +58,15 @@ else
 fi
 
 log "stage 3: opera-proxy as the last resort"
-if opkg list-installed 2>/dev/null | grep -q '^opera-proxy'; then
+# rrwms: OpenWrt 25.12 installs with apk, 24.10 with opkg.
+if [ -x /etc/init.d/opera-proxy ]; then
 	log "opera-proxy already installed"
+elif command -v apk >/dev/null 2>&1; then
+	log "installing opera-proxy from the feed (apk)"
+	{ apk update && apk add opera-proxy; } || log "opera-proxy install failed"
 else
 	log "installing opera-proxy from the feed"
-	opkg install opera-proxy || log "opera-proxy install failed"
+	{ opkg update && opkg install opera-proxy; } || log "opera-proxy install failed"
 fi
 /etc/init.d/opera-proxy start 2>/dev/null
 i=0

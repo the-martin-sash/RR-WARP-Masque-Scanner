@@ -1152,7 +1152,8 @@ function masque_apply(req) {
 
 	let restarted = false;
 	if (netifd_knows_masque()) {
-		command('/etc/init.d/network reload >/dev/null 2>&1');
+		// What /etc/init.d/network reload does, without needing procd.
+		command('ubus call network reload >/dev/null 2>&1');
 		command('ifup ' + MASQUE_IFACE + ' >/dev/null 2>&1');
 	} else {
 		// netifd reads protocol handlers only when it starts, so the first
