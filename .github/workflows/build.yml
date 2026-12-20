@@ -161,11 +161,28 @@ jobs:
         with:
           name: packages
           path: ./packages
+      - name: Pull the OpenWrt ${{ matrix.openwrt }} rootfs
+        id: image
+        run: |
+          set -e
+          repo=openwrt/rootfs
+          tag=armsr-armv8-${{ matrix.openwrt }}
+          # Some tags are manifest lists whose platform says "aarch64_generic",
+          # which docker cannot match to arm64: pick that entry by digest.
+          token=$(curl -fsS "https://auth.docker.io/token?service=registry.docker.io&scope=repository:$repo:pull" | jq -r .token)
+          accept='application/vnd.oci.image.index.v1+json,application/vnd.docker.distribution.manifest.list.v2+json,application/vnd.oci.image.manifest.v1+json,application/vnd.docker.distribution.manifest.v2+json'
+          m=$(curl -fsS -H "Authorization: Bearer $token" -H "Accept: $accept" "https://registry-1.docker.io/v2/$repo/manifests/$tag")
+          digest=$(echo "$m" | jq -r '[.manifests[]? | select(.platform.os=="linux" and (.platform.architecture|test("aarch64|arm64")))][0].digest // empty')
+          if [ -n "$digest" ]; then ref="$repo@$digest"; else ref="$repo:$tag"; fi
+          echo "image: $ref"
+          docker pull "$ref"
+          echo "ref=$ref" >> "$GITHUB_OUTPUT"
+
       - name: OpenWrt ${{ matrix.openwrt }} - install, register, scan, interface
         run: |
           docker run --rm --privileged --device /dev/net/tun \
             -v "$PWD/packages:/pkgs:ro" -v "$PWD/tools/ci:/ci:ro" \
-            openwrt/rootfs:armsr-armv8-${{ matrix.openwrt }} \
+            "${{ steps.image.outputs.ref }}" \
             /bin/sh /ci/router-test.sh /pkgs
 
   test-release:
