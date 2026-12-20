@@ -1,0 +1,22 @@
+#!/bin/sh
+# Called once by "rrws tunnel" after the first MASQUE connection: reports the
+# interface up to netifd with the account's addresses. Environment:
+#   INTERFACE, USE_IPV6, DEFAULTROUTE - exported by /lib/netifd/proto/masque.sh
+#   DEVICE, MTU, ENDPOINT, IPV4, IPV6 - set by the engine
+. /lib/functions.sh
+. /lib/netifd/netifd-proto.sh
+
+[ "$STATE" = up ] || exit 0
+[ -n "$INTERFACE" ] || { echo "rrws-masque-up: INTERFACE is not set"; exit 1; }
+
+proto_init_update "$DEVICE" 1
+[ -n "$IPV4" ] && proto_add_ipv4_address "$IPV4" 32
+if [ "$USE_IPV6" = 1 ] && [ -n "$IPV6" ]; then
+	proto_add_ipv6_address "$IPV6" 128
+fi
+if [ "$DEFAULTROUTE" = 1 ]; then
+	proto_add_ipv4_route 0.0.0.0 0
+	[ "$USE_IPV6" = 1 ] && [ -n "$IPV6" ] && proto_add_ipv6_route :: 0
+fi
+proto_send_update "$INTERFACE"
+echo "interface $INTERFACE up on $DEVICE ($IPV4) via $ENDPOINT"

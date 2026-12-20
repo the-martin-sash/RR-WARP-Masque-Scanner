@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Build luci-app-rrwms.ipk (OpenWrt 24.10 / opkg) and/or .apk (25.12 / apk-tools).
+# Build luci-app-rrws.ipk (OpenWrt 24.10 / opkg) and/or .apk (25.12 / apk-tools).
 #
 # Unlike the previous shell-only package, this one carries a compiled Go binary,
 # so the build has three stages:
@@ -14,11 +14,11 @@
 set -euo pipefail
 
 ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-SRC="$ROOT_DIR/luci-app-rrwms"
+SRC="$ROOT_DIR/luci-app-rrws"
 ENGINE="$ROOT_DIR/engine"
 STATE="$ROOT_DIR/version.txt"
-PKG_NAME="luci-app-rrwms"
-GO_BIN="rrwms"
+PKG_NAME="luci-app-rrws"
+GO_BIN="rrws"
 # OpenWrt target: RouteRich is mediatek/filogic, aarch64_cortex-a53.
 GOARCH_TARGET="arm64"
 
@@ -44,7 +44,7 @@ next_version() {
 
 # Argument handling: the format may be given on its own (./build.sh ipk) or with
 # a version (./build.sh 0.3.1-r3 ipk). Treating a lone "ipk" as the version
-# produced "luci-app-rrwms_ipk_all.ipk", so the format is detected first.
+# produced "luci-app-rrws_ipk_all.ipk", so the format is detected first.
 if [ -n "${1:-}" ]; then
 	case "$1" in
 		ipk|apk|both) FMT="$1"; VERSION="" ;;
@@ -169,7 +169,7 @@ mkdir -p "$WORK/pkg/usr/bin"
 # sed: an ELF carries arbitrary 0x0D bytes, sed deletes each of them, and the
 # result is a file 279 bytes short that traps with SIGILL on the router while
 # still looking like a valid, correctly sized build. That cost an afternoon.
-find "$WORK/pkg" -type f \( -name '*.sh' -o -name '*.ucode' -o -name '*.js' -o -name '*.json' -o -name 'rrwms-masque-up' \) \
+find "$WORK/pkg" -type f \( -name '*.sh' -o -name '*.ucode' -o -name '*.js' -o -name '*.json' -o -name 'rrws-masque-up' \) \
 	-exec sed -i 's/\r$//' {} \+ 2>/dev/null || true
 
 install -m 755 "$BIN_PATH" "$WORK/pkg/usr/bin/$GO_BIN"
@@ -177,12 +177,12 @@ install -m 755 "$BIN_PATH" "$WORK/pkg/usr/bin/$GO_BIN"
 find "$WORK/pkg" -type d -exec chmod 755 {} +
 find "$WORK/pkg" -type f -exec chmod 644 {} +
 # rpcd silently ignores a world-writable ucode file, so these are explicit:
-[ -f "$WORK/pkg/usr/share/rpcd/ucode/luci.rrwms" ] && chmod 644 "$WORK/pkg/usr/share/rpcd/ucode/luci.rrwms"
+[ -f "$WORK/pkg/usr/share/rpcd/ucode/luci.rrws" ] && chmod 644 "$WORK/pkg/usr/share/rpcd/ucode/luci.rrws"
 [ -f "$WORK/pkg/usr/bin/$GO_BIN" ] && chmod 755 "$WORK/pkg/usr/bin/$GO_BIN"
 find "$WORK/pkg/usr/bin" -name '*.sh' -exec chmod 755 {} + 2>/dev/null || true
-# rrwms: netifd runs the protocol handler and the engine runs the up hook.
-chmod 755 "$WORK/pkg/lib/netifd/proto/masque.sh" "$WORK/pkg/lib/netifd/rrwms-masque-up"
-[ -f "$WORK/pkg/etc/uci-defaults/99_rrwms" ] && chmod 755 "$WORK/pkg/etc/uci-defaults/99_rrwms"
+# MASQUE fork: netifd runs the protocol handler and the engine runs the up hook.
+chmod 755 "$WORK/pkg/lib/netifd/proto/masque.sh" "$WORK/pkg/lib/netifd/rrws-masque-up"
+[ -f "$WORK/pkg/etc/uci-defaults/99_rrws" ] && chmod 755 "$WORK/pkg/etc/uci-defaults/99_rrws"
 
 # every installable path relative to the package root, for Installed-Size
 INSTALLED_KB=$(( $(du -sk "$WORK/pkg" | cut -f1) ))
@@ -191,10 +191,10 @@ INSTALLED_SIZE=$(( INSTALLED_KB * 1024 ))
 # The engine is userspace-only (gVisor netstack), so the kernel module and the
 # awg tools the old package pulled in are gone. curl/jq are gone too - the JSON
 # path replaced them.
-# rrwms: kmod-tun for the MASQUE interface (the engine creates a TUN device).
+# MASQUE fork: kmod-tun for the MASQUE interface (the engine creates a TUN device).
 DEPENDS="libc, ca-certificates, luci-base, rpcd-mod-ucode, kmod-tun"
 
-DESC="RR WARP Masque Scanner (luci-app-rrwms). Scans Cloudflare WARP endpoints (AmneziaWG, WireGuard and MASQUE) from the router, ranks them by latency and real Telegram reachability, and brings the best MASQUE endpoint up as a router interface (proto masque). LuCI page under Services -> RR WARP Masque Scanner."
+DESC="RR WARP Scanner (luci-app-rrws). Scans Cloudflare WARP endpoints (AmneziaWG, WireGuard and MASQUE) from the router, ranks them by latency and real Telegram reachability, and brings the best MASQUE endpoint up as a router interface (proto masque). LuCI page under Services -> RR WARP Scanner."
 
 # ---------------------------------------------------------------- 3. ipk -----
 build_ipk() {
@@ -229,14 +229,14 @@ rm -rf /tmp/luci-modulecache 2>/dev/null
 # first scan - which looks exactly like "the package does nothing".
 ARCH_LOCAL=$(sed -n "s/^DISTRIB_ARCH='\(.*\)'/\1/p" /etc/openwrt_release 2>/dev/null)
 ENGINE_WORKS=no
-if [ -x /usr/bin/rrwms ]; then
-	/usr/bin/rrwms version >/dev/null 2>&1 && ENGINE_WORKS=yes
+if [ -x /usr/bin/rrws ]; then
+	/usr/bin/rrws version >/dev/null 2>&1 && ENGINE_WORKS=yes
 fi
-logger -t rrwms "installed: router arch ${ARCH_LOCAL:-unknown}, engine runs: $ENGINE_WORKS"
+logger -t rrws "installed: router arch ${ARCH_LOCAL:-unknown}, engine runs: $ENGINE_WORKS"
 if [ "$ENGINE_WORKS" != yes ]; then
-	logger -t rrwms "WARNING: engine does not run on this architecture; package built for aarch64_cortex-a53"
-	logger -t rrwms "  check manually: /usr/bin/rrwms version"
-	logger -t rrwms "  free on /overlay: $(df -h /overlay 2>/dev/null | tail -1)"
+	logger -t rrws "WARNING: engine does not run on this architecture; package built for aarch64_cortex-a53"
+	logger -t rrws "  check manually: /usr/bin/rrws version"
+	logger -t rrws "  free on /overlay: $(df -h /overlay 2>/dev/null | tail -1)"
 fi
 exit 0
 EOF
@@ -247,11 +247,11 @@ EOF
 [ -n "$IPKG_INSTROOT" ] && exit 0
 # Leave no scan process behind: a running engine holds a tunnel open and keeps
 # the binary busy, which makes the file busy on removal.
-if [ -x /usr/bin/rrwms ]; then
-	[ -f /tmp/rrwms/pid ] && kill -TERM "$(cat /tmp/rrwms/pid 2>/dev/null)" 2>/dev/null
-	killall rrwms 2>/dev/null
+if [ -x /usr/bin/rrws ]; then
+	[ -f /tmp/rrws/pid ] && kill -TERM "$(cat /tmp/rrws/pid 2>/dev/null)" 2>/dev/null
+	killall rrws 2>/dev/null
 fi
-rm -f /tmp/rrwms/pid /tmp/rrwms/progress
+rm -f /tmp/rrws/pid /tmp/rrws/progress
 exit 0
 EOF
 	chmod 755 "$WORK/prerm"
@@ -282,8 +282,8 @@ exit 0
 EOF
 	cat > "$SCRIPTS/pre-deinstall" <<'EOF'
 #!/bin/sh
-killall rrwms 2>/dev/null
-rm -f /tmp/rrwms/pid /tmp/rrwms/progress
+killall rrws 2>/dev/null
+rm -f /tmp/rrws/pid /tmp/rrws/progress
 exit 0
 EOF
 	chmod 755 "$SCRIPTS/post-install" "$SCRIPTS/pre-deinstall"

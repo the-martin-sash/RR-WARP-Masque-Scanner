@@ -54,7 +54,7 @@ const (
 // answered nothing, while all four of these worked (20-21 of 28 ip:port pairs,
 // the usual flap), reproduced on two hosts in different regions.
 var (
-	// rrwms: 162.159.199.1 and .2 answer HTTP/3 as well - measured from CI
+	// MASQUE fork: 162.159.199.1 and .2 answer HTTP/3 as well - measured from CI
 	// runners and from a Russian mobile network while building Trames.
 	masquePoolsV4 = []netip.Prefix{
 		netip.MustParsePrefix("162.159.198.1/32"),
@@ -105,7 +105,7 @@ var masqueAcct *masqueAccount
 // -masque-attempts overrides this.
 var masqueAttempts = masqueDefaultAttempts
 
-// rrwms: -masque-pq turns this on. Off by default: the post-quantum key share
+// MASQUE fork: -masque-pq turns this on. Off by default: the post-quantum key share
 // (X25519MLKEM768) makes the QUIC ClientHello span two packets, and on some
 // Russian mobile networks that handshake stalls, while a P-256 key share fits
 // in one packet and connected every time (measured while building Trames).

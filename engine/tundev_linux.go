@@ -2,7 +2,7 @@
 
 package main
 
-// rrwms: a plain kernel TUN device for the "tunnel" command - IFF_TUN without
+// MASQUE fork: a plain kernel TUN device for the "tunnel" command - IFF_TUN without
 // the packet-information header, so every Read and Write is one IP packet.
 
 import (

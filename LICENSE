@@ -1,9 +1,7 @@
-# luci-app-rrwms (RR WARP Masque Scanner)
+# luci-app-rrws (RR WARP Scanner)
 
-Copyright (c) 2026 RRWS contributors (original RR WARP Scanner,
-https://github.com/dedikar/RR-WARP-Scanner)
-Copyright (c) 2026 the-martin-sash (MASQUE support and other modifications,
-see NOTICE)
+Copyright (c) 2026 RRWS contributors
+Copyright (c) 2026 the-martin-sash (MASQUE support, see NOTICE)
 
 Licensed under the Apache License, Version 2.0 (the "License");
 you may not use this file except in compliance with the License.

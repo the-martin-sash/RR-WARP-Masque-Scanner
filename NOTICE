@@ -1,32 +1,38 @@
-RR WARP Masque Scanner (luci-app-rrwms)
+RR WARP Scanner (luci-app-rrws) with WARP MASQUE support
 https://github.com/the-martin-sash/RR-WARP-Masque-Scanner
 
-This is a fork of RR WARP Scanner (luci-app-rrws)
+This is a modified version of RR WARP Scanner (luci-app-rrws)
 https://github.com/dedikar/RR-WARP-Scanner
 Copyright (c) 2026 RRWS contributors, licensed under the Apache License 2.0.
-The fork starts from upstream commit 519c1cc (version 0.3.1-r65).
+The modifications start from upstream commit 519c1cc (version 0.3.1-r65).
+The package keeps its name, paths and menu entry, and installs over the
+original as an upgrade.
 
 The scanning engine under engine/ is based on warpscout
 (https://github.com/vernette/warpscout) and warpscout-tg
 (https://github.com/niklzz/warpscout-tg), Copyright (c) 2026 Nikita S.,
 MIT License (engine/LICENSE).
 
-Changes made in this fork (Apache-2.0, section 4b):
+Changes made in this version (Apache-2.0, section 4b). Code comments that
+start with "MASQUE fork:" mark them.
 
-- The package, the engine binary, the rpcd object, the LuCI view, the menu
-  entry and every file path are renamed from rrws to rrwms, so the fork can be
-  installed next to the original package without conflicts.
-- engine: MASQUE scans also cover 162.159.199.1 and 162.159.199.2, and offer
+- engine: MASQUE scans also cover 162.159.199.1 and 162.159.199.2, and use
   the classic P-256 key exchange by default (-masque-pq brings back the
   post-quantum one); the JSON report names the protocol of the run.
 - engine: new "tunnel" command - one WARP MASQUE connection behind a kernel
-  TUN device, with reconnects and endpoint rotation.
+  TUN device, with reconnects, endpoint rotation and a fall back from the
+  post-quantum key exchange to P-256 when the former does not connect.
 - netifd protocol handler "masque" (/lib/netifd/proto/masque.sh) and its up
-  hook, so the tunnel is a router interface.
-- LuCI: MASQUE (HTTP/3 and HTTP/2) in the scanner, an SNI field, usque
-  config.json export for MASQUE results, and a WARP MASQUE interface panel
-  that creates the "warp" interface and its firewall zone from a result.
+  hook (/lib/netifd/rrws-masque-up), so the tunnel is a router interface.
+- LuCI: MASQUE (HTTP/3 and HTTP/2) in the scanner with SNI and key exchange
+  options, usque config.json export for MASQUE results, and a WARP MASQUE
+  interface panel that creates the "warp" interface and its firewall zone
+  from a result, with an IPv6 option.
 - rpcd backend: masqueApply, masqueStatus and masqueDown methods; MASQUE scans
-  skip the flags the engine refuses for them.
+  skip the flags the engine refuses for them; the version is read from the
+  engine when there is no opkg control file (OpenWrt 25.12).
+- Registration ladder: the opera-proxy stage installs with apk on OpenWrt
+  25.12 and refreshes the package lists first.
 - The package depends on kmod-tun.
-- CI (GitHub Actions) builds the .ipk and the .apk and publishes test builds.
+- CI (GitHub Actions) builds the .ipk and the .apk, tests them on OpenWrt
+  24.10 and 25.12 and publishes test builds.

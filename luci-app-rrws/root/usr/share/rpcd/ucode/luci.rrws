@@ -1,0 +1,1305 @@
+#!/usr/bin/ucode
+
+// NOTE: no 'use strict' here. Under rpcd's module loader strict mode made the
+// method table below fail to resolve at call time - getSettings and version
+// answered while accountStatus returned "Unknown error" from the same object.
+// The rest of the file is written as if strict anyway.
+
+import { popen, readfile, writefile, stat, unlink, mkdir } from 'fs';
+
+const BIN = '/usr/bin/rrws';
+// The registration ladder: standard, then zeroblock, then opera-proxy.
+const LADDER = '/usr/bin/rrws-register.sh';
+// Recorded so a failure report can state what the package was built for;
+// the binary is aarch64, while the package itself is marked 'all' because
+// it is mostly scripts - which is exactly how it lands on wrong hardware.
+const ENGINE_ARCH = 'aarch64_cortex-a53 (mediatek/filogic, Cortex-A53)';
+const BIN_DIR_UCODE = '/usr/share/rpcd/ucode/luci.rrws';
+const ACCOUNT = '/etc/rrws-account.json';
+const SETTINGS = '/etc/rrws-settings.json';
+const RESULT = '/tmp/rrws_result.json';        // fresh scan result
+const RESULT_SAVED = '/etc/rrws-last-result.json'; // survives reboot
+// State lives in a directory of its own. The name deliberately differs from the
+const RUNDIR = '/tmp/rrws-state';
+const PROGRESS = RUNDIR + '/progress';
+const PIDFILE = RUNDIR + '/pid';
+const LOG = RUNDIR + '/scan.log';
+const RPC_LOG = '/tmp/rrws.rpc.log';
+const SCAN_ID = RUNDIR + '/scanid';
+const REG_LOG = RUNDIR + '/register.log';
+const REG_MARK = RUNDIR + '/registering';
+
+// MASQUE fork: the MASQUE interface. Its name is also the TUN device's name, the one
+// podkop and the firewall see.
+const MASQUE_IFACE = 'warp';
+const MASQUE_ZONE = 'warp';
+const MASQUE_PROTO_SCRIPT = '/lib/netifd/proto/masque.sh';
+const MASQUE_DEFAULT_ENDPOINT = '162.159.198.1:443';
+
+// RouteRich hardware OUI, checked by device_check below. Every const lives at
+// the top of the file: this ucode build mis-resolves a const declared between
+// functions, which surfaced as "left-hand side is not a function" from two
+// unrelated methods (same class of bug as the missing global join()/map()).
+const RRWS_OUI = '24:0f:5e';
+
+// The engine decides its own protocol default (see engine/warp.go: on this
+// network plain WireGuard tunnels come up and pass no data). Declared here, above
+// every caller, because this ucode build cannot resolve a forward reference.
+function default_proto() {
+	return 'awg';
+}
+
+// Mirrors poolsV4 in the engine (pools.go) - the subnets the UI lets you exclude.
+const SUBNETS = [
+	'8.6.112.0/24', '8.34.70.0/24', '8.34.146.0/24', '8.35.211.0/24',
+	'8.39.125.0/24', '8.39.204.0/24', '8.39.214.0/24', '8.47.69.0/24',
+	'162.159.192.0/24', '162.159.195.0/24', '188.114.96.0/24', '188.114.97.0/24',
+	'188.114.98.0/24', '188.114.99.0/24',
+];
+
+// ucode on this build has no global join()/map(): serialize by hand.
+function join_list(list, sep) {
+	let out = '';
+	for (let i = 0; i < length(list); i++)
+		out += (i ? sep : '') + list[i];
+	return out;
+}
+
+function json_escape(s) {
+	s = '' + s;
+	s = replace(s, '\\', '\\\\');
+	s = replace(s, '"', '\\"');
+	s = replace(s, '\n', '\\n');
+	s = replace(s, '\r', '\\r');
+	s = replace(s, '\t', '\\t');
+	return s;
+}
+
+// Passing the surviving subnets as --target is how exclusions reach the engine;
+function targets_from_excludes(exclude) {
+	if (type(exclude) != 'array' || !length(exclude)) return null;
+	let out = '';
+	let kept = 0;
+	for (let i = 0; i < length(SUBNETS); i++) {
+		let sub = SUBNETS[i];
+		let drop = false;
+		for (let j = 0; j < length(exclude); j++) {
+			let ex = '' + exclude[j];
+			if (length(ex) && ex == sub) { drop = true; break; }
+		}
+		if (drop) continue;
+		out += (kept ? ',' : '') + sub;
+		kept++;
+	}
+	if (!kept) return null;
+	return out;
+}
+
+// Guard rails, mirrored in the UI. The engine is far cheaper than the old
+// kernel-module scanner (no interface rebuild per endpoint), but a full pool run
+// on two Cortex-A53 cores is still minutes, so the UI caps these too.
+const HOSTS_MAX = 4318;
+// Measured on the router (2026-09-29, full pool / 126 endpoints, 2-core
+const JOBS_MAX = 64;
+const TIMEOUT_MAX = 30;
+const SAMPLE_MAX = 256;
+
+const DEFAULTS = {
+	hosts: 500,
+	timeout: 3,
+	jobs: 64,
+	sample: 25,
+	proto: 'awg',
+	tg: 1,
+	// Off by default: -tg already puts Telegram-capable endpoints first, and
+	// hiding the rest is a deliberate narrowing, not a sensible default.
+	tg_only: 0,
+	tun_ping: 1,
+	// Durability burst length, in echoes. The engine's own default is 10; raising
+	// it makes the DPI check stricter (a tunnel torn down late is then caught),
+	// at the cost of two seconds per ten echoes, per endpoint.
+	tun_ping_count: 10,
+	stable_only: 1,
+	port: 0,
+	exclude: [],
+	// DME (Moscow) is DPI-filtered on RU provider networks and is the node
+	// people exclude most often, so it starts excluded.
+	exclude_nodes: ['DME'],
+	include_nodes: [],
+	include_countries: [],
+	exclude_countries: [],
+	jc: 6, jmin: 10, jmax: 50,
+	gen_i1: '',
+	i1: '',
+	i1_sni: '',
+	// MASQUE fork: SNI for MASQUE scans; empty means the engine default.
+	masque_sni: '',
+	full: 0,
+	ipv6: 0,
+	speed: 0,
+	speed_top: 5,
+};
+
+// ---------------------------------------------------------------- helpers --
+
+function trim_or(v, dflt) {
+	const s = v == null ? '' : '' + v;
+	return length(trim(s)) ? trim(s) : dflt;
+}
+
+function read_file(p) {
+	try { return readfile(p); } catch (e) { return null; }
+}
+
+function file_exists(p) {
+	try { return stat(p) != null; } catch (e) { return false; }
+}
+
+function to_int(v, dflt) {
+	const n = int(v);
+	return (n == null || n != n) ? dflt : n;
+}
+
+function clamp(n, lo, hi) {
+	if (n < lo) return lo;
+	if (n > hi) return hi;
+	return n;
+}
+
+// rpcd file-exec loses empty argv entries, so nothing empty is ever passed.
+function shellquote(s) {
+	return "'" + replace('' + s, "'", "'\\''") + "'";
+}
+
+function command(cmd) {
+	try { return trim(popen(cmd)?.read?.('all') ?? ''); } catch (e) { return ''; }
+}
+
+// fs.mkdir() in this ucode build does not actually create the directory and
+// reports no error, so the state directory goes through the shell instead.
+function ensure_rundir() {
+	if (!file_exists(RUNDIR)) command('mkdir -p ' + shellquote(RUNDIR));
+	return file_exists(RUNDIR);
+}
+
+// Diagnostics for a foreign router, where the package may be installed on
+
+// Writes one line to the system log. The rpcd ucode environment has no syslog
+// binding here, so logger(1) is the portable route; failures are non-fatal.
+function syslog(msg) {
+	try { command('logger -t rrws ' + shellquote(msg)); } catch (e) {}
+}
+
+// Can the engine actually run? `version` is the cheapest subcommand and exits
+// without touching the network, so this is safe to call often.
+function engine_runs() {
+	if (!file_exists(BIN)) return false;
+	const out = command(BIN + ' version 2>&1');
+	// A working engine prints a version string; a wrong-architecture binary
+	// produces the shell's own error instead.
+	return length(out) > 0 && !match(out, /not found|Exec format error|Illegal instruction|Permission denied|No such file/);
+}
+
+// One-shot environment report, logged when the package's pieces are missing or
+// unusable. Deliberately verbose: on a foreign router this block is the whole
+// diagnosis, and it is far cheaper than a round trip asking for more detail.
+function log_env(reason) {
+	syslog('FAILURE: ' + reason);
+	syslog('  router arch: ' + command("sed -n \"s/^DISTRIB_ARCH='\\(.*\\)'/\\1/p\" /etc/openwrt_release 2>/dev/null") +
+		' / ' + command('opkg print-architecture 2>/dev/null | tail -1'));
+	syslog('  package built for: ' + ENGINE_ARCH);
+	syslog('  engine ' + BIN + ': ' + (file_exists(BIN) ? 'present' : 'MISSING'));
+	if (file_exists(BIN)) {
+		syslog('  engine version -> ' + command(BIN + ' version 2>&1 | head -1'));
+		syslog('  permissions: ' + command('ls -l ' + BIN + ' 2>&1'));
+		syslog('  ELF: ' + command('head -c 20 ' + BIN + ' 2>/dev/null | od -c | head -1'));
+	}
+	syslog('  backend: ' + BIN_DIR_UCODE + (file_exists(BIN_DIR_UCODE) ? ' present' : ' MISSING'));
+	syslog('  account: ' + ACCOUNT + (file_exists(ACCOUNT) ? ' present' : ' absent (registration needed)'));
+	syslog('  free on /overlay: ' + command('df -h /overlay 2>/dev/null | tail -1'));
+	syslog('  free in /tmp: ' + command('df -h /tmp 2>/dev/null | tail -1'));
+}
+
+// localtime() in this ucode build returns a struct that stringifies as a JSON
+let __ts_cache = null;
+let __ts_at = -1;
+function stamp() {
+	const now = time();
+	if (__ts_cache != null && now == __ts_at) return __ts_cache;
+	const s = command('date "+%Y-%m-%d %H:%M:%S"');
+	__ts_cache = length(s) ? s : '' + now;
+	__ts_at = now;
+	return __ts_cache;
+}
+
+function rpclog(method, detail) {
+	try {
+		let prev = read_file(RPC_LOG) ?? '';
+		if (length(prev) > 32768) prev = substr(prev, length(prev) - 16384);
+		writefile(RPC_LOG, prev + stamp() + '  ' + method + '  ' + (detail ?? '') + '\n');
+	} catch (e) {}
+}
+
+function read_json_file(p) {
+	const raw = read_file(p);
+	if (!raw || !length(trim(raw))) return null;
+	try { return json(raw); } catch (e) { return null; }
+}
+
+// ---------------------------------------------------------------- account ---
+
+// Declared BEFORE account_status on purpose: this ucode build does not resolve a
+function register_running() {
+	if (!file_exists(REG_MARK)) return false;
+	// Deliberately not pgrep via popen: a popen whose child exits non-zero made
+	// the whole ubus method answer "Unknown error" instead of its result. The
+	// pidfile is enough, and /proc is cheaper.
+	const pid = trim(read_file(PIDFILE) ?? '');
+	if (!length(pid)) return false;
+	// A stale marker must not report a live registration after a crash.
+	return file_exists('/proc/' + pid);
+}
+
+function account_status() {
+	if (!file_exists(ACCOUNT))
+		return { registered: false, registering: register_running() };
+	let a = read_json_file(ACCOUNT);
+	if (!a || !a.id)
+		return { registered: false, registering: register_running() };
+	let id = a.id;
+	// The engine writes "ipv4"; an account from the older build carries "address" -
+	// read both, or the field shows up empty.
+	let addr = a.ipv4 != null ? a.ipv4 : a.address;
+	let priv = a.private_key;
+	let peer = a.peer_public_key;
+	// MASQUE fork: the MASQUE device registered alongside (engine register.go).
+	const mq = (type(a.masque) == 'object' && a.masque.id) ? a.masque : null;
+	return {
+		registered: true,
+		registering: register_running(),
+		id: id == null ? '' : id,
+		address: addr == null ? '' : addr,
+		private_key: priv == null ? '' : priv,
+		peer_public_key: peer == null ? '' : peer,
+		masque: mq != null,
+		masque_ipv4: (mq && mq.ipv4) ? mq.ipv4 : '',
+		masque_ipv6: (mq && mq.ipv6) ? mq.ipv6 : '',
+	};
+}
+
+// Is this a RouteRich router? Three independent signals, any one is enough,
+// because each can fail on its own: the MAC OUI 24:0F:5E on a physical
+// interface, DISTRIB_ID=RouteRich, or "routerich" in board_name. Informational
+// only - it never blocks the page.
+
+// One hex digit, or -1 when the character is not hex.
+function hex_digit(ch) {
+	const v = ord(ch);
+	if (v >= ord('0') && v <= ord('9')) return v - ord('0');
+	const lv = ord(lc(ch));
+	if (lv >= ord('a') && lv <= ord('f')) return lv - ord('a') + 10;
+	return -1;
+}
+
+// Locally-administered address: bit 1 of the first octet is set. Such a device
+// is virtual and carries no vendor information.
+function is_local_admin(mac) {
+	if (length(mac) != 17) return false;
+	const hi = hex_digit(substr(mac, 0, 1));
+	const lo = hex_digit(substr(mac, 1, 1));
+	if (hi < 0 || lo < 0) return false;
+	return ((hi * 16 + lo) & 2) != 0;
+}
+
+function device_check() {
+	const RRWS_OUI = '24:0f:5e';
+	const macs = {};
+	let ouiMatch = false;
+
+	// Enumerate what is actually there instead of guessing interface names.
+	let ifaces = [];
+	try {
+		const listing = command('ls /sys/class/net 2>/dev/null');
+		if (length(listing)) ifaces = split(trim(listing), '\n');
+	} catch (e) {}
+
+	for (let i = 0; i < length(ifaces); i++) {
+		const name = trim(ifaces[i]);
+		if (!length(name)) continue;
+		const mac = trim(read_file('/sys/class/net/' + name + '/address') ?? '');
+		// Tunnel interfaces report all-zero addresses, some only four bytes long
+		// ("00:00:00:00" on gre0/sit0), so check the length, not a zero literal.
+		if (length(mac) != 17 || mac == '00:00:00:00:00:00') continue;
+		if (is_local_admin(mac)) continue;
+		macs[name] = mac;
+		if (substr(mac, 0, 8) == RRWS_OUI) ouiMatch = true;
+	}
+
+	let distribId = '';
+	let distribDesc = '';
+	try {
+		const rel = read_file('/etc/openwrt_release') ?? '';
+		const lines = split(rel, '\n');
+		for (let i = 0; i < length(lines); i++) {
+			let m = match(lines[i], /^DISTRIB_ID='?([^']+)'?/);
+			if (m) distribId = trim(m[1]);
+			m = match(lines[i], /^DISTRIB_DESCRIPTION='?([^']+)'?/);
+			if (m) distribDesc = trim(m[1]);
+		}
+	} catch (e) {}
+
+	let boardName = '';
+	try { boardName = trim(read_file('/tmp/sysinfo/board_name') ?? ''); } catch (e) {}
+
+	// lc(), not lower(): this ucode build has no lower() - calling it throws.
+	const idMatch = length(distribId) && lc(distribId) == 'routerich';
+	const boardMatch = length(boardName) && index(lc(boardName), 'routerich') >= 0;
+	const authorized = ouiMatch || idMatch || boardMatch;
+
+	return {
+		authorized,
+		signals: {
+			oui: ouiMatch,
+			distrib_id: idMatch,
+			board_name: boardMatch,
+		},
+		// Which interfaces were examined, so a foreign-router report shows
+		// whether the OUI check had anything to look at.
+		interfaces: ifaces,
+		macs,
+		oui: '24:0F:5E',
+		board_name: boardName,
+		distrib_id: distribId,
+		distrib_description: distribDesc,
+	};
+}
+
+function uci_get(sel) {
+	return command('uci -q get ' + sel);
+}
+
+// MASQUE fork: what the page needs to build a usque config.json for a MASQUE
+// endpoint - the same fields the engine's renderMasqueConf writes.
+function masque_conf_base() {
+	const a = read_json_file(ACCOUNT);
+	if (!a || type(a.masque) != 'object' || !a.masque.id) return null;
+	const m = a.masque;
+	return {
+		private_key: m.private_key ?? '',
+		endpoint_pub_key: m.peer_public_key ?? '',
+		id: m.id ?? '',
+		access_token: m.token ?? '',
+		ipv4: m.ipv4 ?? '',
+		ipv6: m.ipv6 ?? '',
+	};
+}
+
+// Values the UI needs to build a client .conf for a found endpoint. The engine's
+function conf_base() {
+	const a = account_status();
+	const I1_DEFAULT = '<r 2><b 0x858000010001000000000669636c6f756403636f6d0000010001c00c000100010000105a00044d583737>';
+	return {
+		registered: a.registered,
+		address: (a.address ? a.address + '/32' : (uci_get('network.warp.addresses') || '172.16.0.2/32')),
+		private_key: a.private_key || uci_get('network.warp.private_key'),
+		peer_public_key: a.peer_public_key || uci_get('network.warp_peer.public_key') || 'bmXOC+F1FxEMF9dyiK2H5/1SUtzH0JuVo51h2wPfgyo=',
+		jc: uci_get('network.warp.awg_jc') || '6',
+		jmin: uci_get('network.warp.awg_jmin') || '10',
+		jmax: uci_get('network.warp.awg_jmax') || '50',
+		i1: uci_get('network.warp.awg_i1') || I1_DEFAULT,
+		dns: '1.1.1.1, 1.0.0.1',
+		mtu: uci_get('network.warp.mtu') || '1280',
+		keepalive: uci_get('network.warp_peer.persistent_keepalive') || '25',
+		allowed_ips: uci_get('network.warp_peer.allowed_ips') || '0.0.0.0/0',
+		masque: masque_conf_base(),
+	};
+}
+
+// --------------------------------------------------------------- settings ---
+
+// Widely-seen Cloudflare WARP edge codes, used only to seed the node pick-list.
+const KNOWN_NODES = [
+	'DME', 'LED', 'KJA', 'OVB',
+	'ARN', 'CPH', 'HEL', 'OSL', 'AMS', 'FRA', 'CDG', 'LHR', 'MAD', 'MXP',
+	'WAW', 'PRG', 'VIE', 'BUD', 'OTP', 'SOF', 'IST', 'TLV',
+	'KBP', 'RIX', 'VNO', 'TLL',
+	'DXB', 'SIN', 'HKG', 'NRT', 'KIX', 'ICN', 'BOM', 'DEL',
+	'JFK', 'EWR', 'IAD', 'ORD', 'DFW', 'LAX', 'SEA', 'SJC', 'MIA', 'YYZ',
+	'GRU', 'EZE', 'SYD', 'AKL', 'JNB',
+];
+
+// Codes this router has actually reached, newest result first, plus the seed
+// list. Sorted with DME pinned to the top so the usual exclusion is one click.
+function known_nodes() {
+	let seen = {};
+	// Current result, then the archived one: both are cheap reads.
+	const files = [RESULT, RESULT_SAVED];
+	for (let f = 0; f < length(files); f++) {
+		const d = read_json_file(files[f]);
+		if (!d || type(d.endpoints) != 'array') continue;
+		for (let i = 0; i < length(d.endpoints); i++) {
+			const n = d.endpoints[i].node;
+			if (type(n) == 'string' && length(n)) seen[n] = true;
+		}
+	}
+	for (let i = 0; i < length(KNOWN_NODES); i++) seen[KNOWN_NODES[i]] = true;
+	// Include anything already configured, so a saved value never disappears.
+	// from the list that is supposed to represent it.
+	const s = read_json_file(SETTINGS) ?? {};
+	const lists = [s.exclude_nodes, s.include_nodes];
+	for (let l = 0; l < length(lists); l++) {
+		if (type(lists[l]) != 'array') continue;
+		for (let i = 0; i < length(lists[l]); i++) {
+			const v = trim('' + lists[l][i]);
+			if (length(v)) seen[v] = true;
+		}
+	}
+
+	let out = [];
+	for (let i = 0; i < length(KNOWN_NODES); i++)
+		if (seen[KNOWN_NODES[i]]) { push(out, KNOWN_NODES[i]); delete seen[KNOWN_NODES[i]]; }
+	// the remaining codes, alphabetically
+	let rest = keys(seen);
+	// simple insertion sort: this build has no global sort() for association keys
+	for (let i = 1; i < length(rest); i++) {
+		let v = rest[i], j = i - 1;
+		while (j >= 0 && rest[j] > v) { rest[j + 1] = rest[j]; j--; }
+		rest[j + 1] = v;
+	}
+	for (let i = 0; i < length(rest); i++) push(out, rest[i]);
+	return out;
+}
+
+function get_settings() {
+	let s = read_json_file(SETTINGS) ?? {};
+	let out = {};
+	const keys = ['hosts', 'timeout', 'jobs', 'sample', 'proto', 'tg', 'tg_only',
+		'tun_ping', 'tun_ping_count',
+		'stable_only', 'port', 'jc', 'jmin', 'jmax', 'gen_i1', 'i1', 'i1_sni', 'masque_sni',
+		'full', 'ipv6', 'speed', 'speed_top', 'exclude', 'exclude_nodes', 'include_nodes',
+		'include_countries', 'exclude_countries'];
+	for (let i = 0; i < length(keys); i++) {
+		const k = keys[i];
+		out[k] = (s[k] != null) ? s[k] : DEFAULTS[k];
+	}
+	out.subnets = SUBNETS;
+	// Node/country pick-list for the UI. The engine learns the colo (IATA) from
+	out.nodes = known_nodes();
+	return out;
+}
+
+function json_array_of_strings(list) {
+	if (type(list) != 'array') return '[]';
+	let parts = [];
+	for (let i = 0; i < length(list); i++) {
+		const v = trim('' + list[i]);
+		if (length(v)) push(parts, '"' + json_escape(v) + '"');
+	}
+	return '[' + join_list(parts, ',') + ']';
+}
+
+function json_array_of_ints(list) {
+	if (type(list) != 'array') return '[]';
+	let parts = [];
+	for (let i = 0; i < length(list); i++) {
+		const v = int(list[i]);
+		if (v != null && v == v) push(parts, '' + v);
+	}
+	return '[' + join_list(parts, ',') + ']';
+}
+
+function save_opts(req) {
+	const a = req.args ?? {};
+	const before = read_json_file(SETTINGS) ?? {};
+	const merged = {};
+	// Start from what is stored so a partial update never wipes a field.
+	for (let k in get_settings())
+		if (k != 'subnets') merged[k] = get_settings()[k];
+
+	if (a.hosts != null) merged.hosts = clamp(to_int(a.hosts, DEFAULTS.hosts), 1, HOSTS_MAX);
+	if (a.timeout != null) merged.timeout = clamp(to_int(a.timeout, DEFAULTS.timeout), 1, TIMEOUT_MAX);
+	if (a.jobs != null) merged.jobs = clamp(to_int(a.jobs, DEFAULTS.jobs), 1, JOBS_MAX);
+	if (a.sample != null) merged.sample = clamp(to_int(a.sample, 0), 0, SAMPLE_MAX);
+	if (a.port != null) merged.port = clamp(to_int(a.port, 0), 0, 65535);
+	if (a.proto != null) merged.proto = trim_or(a.proto, default_proto());
+	if (a.tg != null) merged.tg = a.tg ? 1 : 0;
+	if (a.tg_only != null) merged.tg_only = a.tg_only ? 1 : 0;
+	if (a.tun_ping != null) merged.tun_ping = a.tun_ping ? 1 : 0;
+	// The engine enforces a floor of 5 echoes (fewer cannot show a tear-down
+	// pattern) and rejects anything below it, so clamp here rather than let the
+	// scan die on the flag.
+	if (a.tun_ping_count != null) merged.tun_ping_count = clamp(to_int(a.tun_ping_count, 10), 5, 60);
+	if (a.stable_only != null) merged.stable_only = a.stable_only ? 1 : 0;
+	if (a.full != null) merged.full = a.full ? 1 : 0;
+	if (a.ipv6 != null) merged.ipv6 = a.ipv6 ? 1 : 0;
+	if (a.speed != null) merged.speed = a.speed ? 1 : 0;
+	if (a.speed_top != null) merged.speed_top = clamp(to_int(a.speed_top, 5), 1, 40);
+	if (a.jc != null) merged.jc = clamp(to_int(a.jc, 6), 1, 128);
+	if (a.jmin != null) merged.jmin = clamp(to_int(a.jmin, 10), 1, 1280);
+	if (a.jmax != null) merged.jmax = clamp(to_int(a.jmax, 50), 1, 1280);
+	// The engine refuses jmin > jmax, so keep the pair consistent
+	// whatever the two fields were set to independently.
+	if (merged.jmin > merged.jmax) merged.jmin = merged.jmax;
+	if (a.gen_i1 != null) merged.gen_i1 = trim_or(a.gen_i1, '');
+	if (a.i1 != null) merged.i1 = trim_or(a.i1, '');
+	if (a.i1_sni != null) merged.i1_sni = trim_or(a.i1_sni, '');
+	if (a.masque_sni != null) merged.masque_sni = trim_or(a.masque_sni, '');
+	if (a.exclude != null) merged.exclude = a.exclude;
+	if (a.exclude_nodes != null) merged.exclude_nodes = a.exclude_nodes;
+	if (a.include_nodes != null) merged.include_nodes = a.include_nodes;
+	if (a.include_countries != null) merged.include_countries = a.include_countries;
+	if (a.exclude_countries != null) merged.exclude_countries = a.exclude_countries;
+
+	const body =
+		'{"hosts":' + merged.hosts +
+		',"timeout":' + merged.timeout +
+		',"jobs":' + merged.jobs +
+		',"sample":' + merged.sample +
+		',"port":' + merged.port +
+		',"proto":"' + json_escape(merged.proto) + '"' +
+		',"tg":' + merged.tg +
+		',"tg_only":' + merged.tg_only +
+		',"tun_ping":' + merged.tun_ping +
+		',"tun_ping_count":' + merged.tun_ping_count +
+		',"stable_only":' + merged.stable_only +
+		',"full":' + merged.full +
+		',"ipv6":' + merged.ipv6 +
+		',"speed":' + merged.speed +
+		',"speed_top":' + merged.speed_top +
+		',"jc":' + merged.jc +
+		',"jmin":' + merged.jmin +
+		',"jmax":' + merged.jmax +
+		',"gen_i1":"' + json_escape(merged.gen_i1) + '"' +
+		',"i1":"' + json_escape(merged.i1) + '"' +
+		',"i1_sni":"' + json_escape(merged.i1_sni) + '"' +
+		',"masque_sni":"' + json_escape(merged.masque_sni ?? '') + '"' +
+		',"exclude":' + json_array_of_strings(merged.exclude) +
+		',"exclude_nodes":' + json_array_of_strings(merged.exclude_nodes) +
+		',"include_nodes":' + json_array_of_strings(merged.include_nodes) +
+		',"include_countries":' + json_array_of_strings(merged.include_countries) +
+		',"exclude_countries":' + json_array_of_strings(merged.exclude_countries) +
+		'}';
+
+	try {
+		writefile(SETTINGS, body);
+	} catch (e) {
+		return { error: 'cannot write settings: ' + e };
+	}
+	return { saved: true, settings: get_settings() };
+}
+
+// ------------------------------------------------------------------ scan ----
+
+function scan_running() {
+	if (!file_exists(PIDFILE)) return false;
+	const pid = trim(read_file(PIDFILE) ?? '');
+	if (!length(pid)) return false;
+	// /proc/<pid> exists only while the process does; a stale pidfile after a
+	// crash or reboot must not make the page think a scan is live.
+	return file_exists('/proc/' + pid);
+}
+
+function build_scan_args(s) {
+	let args = [];
+	// account + output contract
+	push(args, '-a', ACCOUNT);
+	push(args, '--json');
+	push(args, '--progress', PROGRESS);
+
+	// Passed as-is: the engine owns the protocol choice and the scale.
+	push(args, '-p', s.proto);
+	if (s.tun_ping) push(args, '-P');
+	// -tg-only implies -tg in the engine itself, so passing both is harmless and
+	// keeps the scan's own log honest about what was asked for.
+	if (s.tg) push(args, '--tg');
+	if (s.tg_only) push(args, '--tg-only');
+	// Only meaningful with -P, and only when it differs from the engine default:
+	// sending the default back would be noise in the log.
+	if (s.tun_ping && to_int(s.tun_ping_count, 10) != 10)
+		push(args, '--tun-ping-count', '' + to_int(s.tun_ping_count, 10));
+	// The engine's -n counts addresses PER SUBNET, so the value passes as-is.
+	if (s.full) push(args, '-f');
+	else push(args, '-n', '' + max(1, to_int(s.sample, DEFAULTS.sample)));
+	push(args, '-t', '' + s.timeout);
+	push(args, '-jt', '' + s.jobs);
+	if (s.port) push(args, '--port', '' + s.port);
+	if (s.ipv6) push(args, '-6');
+	// MASQUE fork: MASQUE has two fixed anycast blocks, no subnets, nodes or
+	// obfuscation - the engine refuses those flags, so they are not passed.
+	const masque = (s.proto == 'masque' || s.proto == 'masque-h2');
+	if (masque && s.masque_sni) push(args, '--masque-sni', s.masque_sni);
+	if (s.speed) {
+		push(args, '--speed');
+		// Without a cap the engine measures every endpoint the tables pick,
+		// which on a full pool is dozens of multi-second downloads while the
+		// user waits on the page.
+		if (s.speed_top > 0) push(args, '--speed-top', '' + s.speed_top);
+	}
+
+	if (masque) return args;
+
+	// node/country filters
+	if (length(s.include_nodes)) push(args, '--node', join_list(s.include_nodes, ','));
+	if (length(s.include_countries)) push(args, '--country', join_list(s.include_countries, ','));
+	if (length(s.exclude_countries)) push(args, '--exclude-country', join_list(s.exclude_countries, ','));
+	if (length(s.exclude_nodes)) push(args, '--exclude-node', join_list(s.exclude_nodes, ','));
+
+	// obfuscation
+	if (s.gen_i1) push(args, '--gen-i1', s.gen_i1);
+	if (s.i1) push(args, '--i1', s.i1);
+	if (s.i1_sni) push(args, '--i1-sni', s.i1_sni);
+	if (s.jc != null) push(args, '-jc', '' + s.jc);
+	if (s.jmin != null) push(args, '-jmin', '' + s.jmin);
+	if (s.jmax != null) push(args, '-jmax', '' + s.jmax);
+
+	// The engine has no subnet-exclude flag, so the UI subtracts them from the
+	// pool list and passes the remainder as explicit --target.
+	const targets = targets_from_excludes(s.exclude);
+	if (targets != null) push(args, '--target', targets);
+
+	return args;
+}
+
+function scan_start(req) {
+	if (scan_running())
+		return { error: 'scan already running' };
+	if (!file_exists(ACCOUNT))
+		return { error: 'no WARP account - register one first' };
+
+	// Refuse to claim a run started when the engine cannot even be executed.
+	// Without this the old code answered {"started": true} with /usr/bin/rrws
+	// missing, and the only trace was "not found" buried in the scan log while
+	// the UI waited for a scan that would never produce anything.
+	if (!file_exists(BIN)) {
+		log_env('движок отсутствует: ' + BIN);
+		return { error: 'engine missing: ' + BIN + ' - package damaged. Details: logread | grep rrws' };
+	}
+	if (!engine_runs()) {
+		log_env('движок не запускается (' + BIN + ' version не отвечает)');
+		return { error: 'engine will not run - the package is likely built for a different architecture (' +
+			ENGINE_ARCH + '). Details: logread | grep rrws' };
+	}
+
+	// Persist what the run used so the form and the result always agree.
+	const sv = save_opts(req);
+	if (sv.error) return sv;
+	const s = get_settings();
+
+	ensure_rundir();
+	// The previous result becomes the saved one, so a restart of the page still
+	// shows something while the new scan runs.
+	if (file_exists(RESULT)) {
+		const prev = read_file(RESULT);
+		if (prev != null) writefile(RESULT_SAVED, prev);
+	}
+	try { unlink(RESULT); } catch (e) {}
+	// Clear the previous run's pid and progress first, so a stale pid cannot make
+	// the new scan look alive (or dead) before it writes its own.
+	try { unlink(PIDFILE); } catch (e) {}
+	try { unlink(PROGRESS); } catch (e) {}
+	writefile(PROGRESS, 'starting\n');
+	writefile(SCAN_ID, stamp());
+	// The engine redirects with >> (append): a mid-run log clear truncates the
+	// file, and an append writer continues at the new EOF instead of punching
+	// a hole at its stale offset. The reset lives here, where no one writes.
+	writefile(LOG, '');
+
+	let argv = build_scan_args(s);
+	// The "scan" subcommand is mandatory - the engine dispatches on argv[1] and
+	// answers "unknown command "-a"" without it.
+	let cmd = BIN + ' scan';
+	for (let i = 0; i < length(argv); i++) cmd += ' ' + shellquote(argv[i]);
+	cmd += ' > ' + RESULT + ' 2>> ' + LOG;
+
+	// setsid + immediate return: a LuCI rpc request dies at ~20s, and a scan is
+	const runner = 'setsid sh -c ' + shellquote('echo $$ > ' + PIDFILE + '; exec ' + cmd) +
+		' < /dev/null > /dev/null 2>&1 &';
+	command(runner);
+
+	// Wait for the pidfile to appear (bounded), then report whether the run is
+	let waited = 0;
+	while (waited < 40 && !file_exists(PIDFILE)) {
+		command('sleep 0.05');
+		waited++;
+	}
+	const startedPid = trim(read_file(PIDFILE) ?? '');
+	const alive = length(startedPid) > 0 && file_exists('/proc/' + startedPid);
+
+	// Readable lines instead of key=value: this log exists to be read by a person
+	// diagnosing a scan, not to be parsed.
+	const targetDesc = targets_from_excludes(s.exclude);
+	const subnetCount = targetDesc ? length(split(targetDesc, ',')) : 14;
+	// Log what the engine is actually told: "full" means every address, otherwise
+	// the per-subnet sample times the number of subnets in play.
+	const perSub = s.full ? 254 : max(1, to_int(s.sample, DEFAULTS.sample));
+	rpclog('scan start', s.proto + ', ' +
+		(s.full ? 'all 254 addresses per subnet' : perSub + ' host(s) per subnet') +
+		', up to ' + (perSub * subnetCount) + ' hosts total');
+	rpclog('  targets', targetDesc ? ('subnets: ' + targetDesc) : 'full pool (14 subnets)');
+	rpclog('  options', 'jobs ' + s.jobs + ', timeout ' + s.timeout + 's, port ' +
+		(s.port > 0 ? s.port : 'auto') +
+		', telegram ' + (s.tg ? 'on' : 'off') +
+		', tun-ping ' + (s.tun_ping ? 'on' : 'off') +
+		', speed ' + (s.speed ? ('on, first ' + s.speed_top) : 'off'));
+	rpclog('  process', 'pid ' + (length(startedPid) ? startedPid : 'none') +
+		', state ' + (alive ? 'running' : 'FAILED TO START'));
+	rpclog('  files', 'result ' + RESULT + ', engine log ' + LOG);
+
+	// Report the truth: if the process did not come up within the bounded wait,
+	// say so here rather than letting the page poll a scan that never started.
+	if (!alive) {
+		const tail = read_file(LOG) ?? '';
+		syslog('scanStart: engine did not come up within 2s (pid=' + (length(startedPid) ? startedPid : 'none') +
+			'), вывод: ' + substr(tail, 0, 200));
+		return { error: 'engine did not start - check logread | grep rrws' };
+	}
+	return { started: true };
+}
+
+function scan_stop() {
+	if (!scan_running()) {
+		try { unlink(PIDFILE); } catch (e) {}
+		return { stopped: false, error: 'not running' };
+	}
+	const pid = trim(read_file(PIDFILE) ?? '');
+	if (length(pid)) {
+		// Kill the whole group: the engine spawns nothing, but sh -c may still be
+		// alive around it.
+		const pgid = trim(command("awk '{print $5}' /proc/" + pid + '/stat 2>/dev/null'));
+		if (length(pgid)) command('kill -TERM -- -' + pgid + ' 2>/dev/null');
+		command('kill -TERM ' + pid + ' 2>/dev/null');
+	}
+	try { unlink(PIDFILE); } catch (e) {}
+	rpclog('scanStop', 'pid=' + pid);
+	return { stopped: true };
+}
+
+function scan_status() {
+	const running = scan_running();
+	const raw = read_file(PROGRESS) ?? '';
+	const line = trim(raw);
+	let phase = 'idle', done = 0, total = 0;
+	if (length(line)) {
+		const parts = split(line, ':');
+		if (parts[0] == 'done') {
+			phase = 'done';
+		} else if (length(parts) >= 3) {
+			phase = parts[0];
+			done = to_int(parts[1], 0);
+			total = to_int(parts[2], 0);
+		} else if (parts[0] == 'starting') {
+			phase = 'starting';
+		}
+	}
+	// The engine writes "done" but the file stays; trust the process instead.
+	if (!running && phase != 'done' && phase != 'idle') phase = (phase == 'starting' ? 'idle' : 'done');
+
+	// Persist the finished run here, on the poll that first sees it complete.
+	if (phase == 'done' && !running) {
+		const cur = read_file(RESULT);
+		if (cur != null && length(cur)) {
+			let stamp = stat(RESULT);
+			// Rewrite only when the fresh result is newer than the saved copy, so
+			// repeated polling does not keep touching the flash for nothing.
+			let prev = null;
+			try { prev = stat(RESULT_SAVED); } catch (e) {}
+			if (!prev || !stamp || stamp.mtime > prev.mtime)
+				writefile(RESULT_SAVED, cur);
+		}
+	}
+
+	let percent = 0;
+	if (phase == 'done') percent = 100;
+	else if (total > 0) percent = int(done * 100 / total);
+
+	const res = read_json_file(RESULT);
+	let alive = 0, tg = 0;
+	if (res && res.endpoints) {
+		for (let i = 0; i < length(res.endpoints); i++) {
+			if (!res.endpoints[i].torn) alive++;
+			if (res.endpoints[i].tg_ok) tg++;
+		}
+	}
+
+	return {
+		running,
+		phase,
+		done,
+		total,
+		percent,
+		alive,
+		tg_alive: tg,
+		scanned: done,
+	};
+}
+
+function scan_result(req) {
+	// Prefer a fresh result - but only one with content. A scan that was
+	// stopped or killed leaves a zero-byte RESULT behind, and reading that as
+	// "found nothing" hid the whole saved list behind an empty answer.
+	const freshStat = file_exists(RESULT) ? stat(RESULT) : null;
+	const hasFresh = freshStat != null && freshStat.size > 0;
+	const src = hasFresh ? RESULT : RESULT_SAVED;
+	const d = read_json_file(src);
+	if (!d)
+		return { endpoints: [], updated: 0, saved: false, page: 1, pages: 1 };
+	let st = null;
+	try { st = stat(src); } catch (e) {}
+
+	let eps = d.endpoints ?? [];
+
+	// "Показывать только стабильные" was stored but never applied: the engine
+	// has no flag for it, so torn endpoints with heavy loss still reached the
+	// page. The filter belongs here - the result is already JSON by this point.
+	const s = get_settings();
+	if (s.stable_only) {
+		const keep = [];
+		for (let i = 0; i < length(eps); i++) {
+			const e = eps[i];
+			if (e.torn) continue;
+			if (to_int(e.loss_pct, 0) > 0) continue;
+			push(keep, e);
+		}
+		eps = keep;
+	}
+
+	let working = 0, tg = 0;
+	for (let i = 0; i < length(eps); i++) {
+		working++;
+		if (eps[i].tg_ok) tg++;
+	}
+
+	// The ubus reply has a size ceiling: a full-pool result (3582 rows with the
+	// full conf data) is 1.5MB and the call times out instead of returning.
+	// So the rows travel in pages of 1200 (~500KB, a size proven to pass) and
+	// the page stitches them back together.
+	const page_size = 1200;
+	const total_rows = length(eps);
+	const pages = int((total_rows + page_size - 1) / page_size);
+	let page = to_int(req?.args?.page, 1);
+	if (page < 1 || page > pages) page = 1;
+	const from = (page - 1) * page_size;
+	let slice = [];
+	for (let i = from; i < from + page_size && i < total_rows; i++)
+		push(slice, eps[i]);
+
+	return {
+		endpoints: slice,
+		// MASQUE fork: the protocol of the run, so MASQUE rows get a usque config
+		// and the interface button.
+		proto: d.proto ?? '',
+		working: working,
+		probed: d.probed ?? 0,
+		tg_working: tg,
+		tg_total: d.tg_total ?? 5,
+		error_text: d.error ?? '',
+		// Reported so the page can say "N hidden" instead of quietly showing
+		// fewer rows than the scan found.
+		hidden: length(d.endpoints ?? []) - length(eps),
+		stable_only: s.stable_only ? 1 : 0,
+		updated: st ? st.mtime : 0,
+		saved: !hasFresh,
+		page: page,
+		pages: pages,
+		total_rows: total_rows,
+	};
+}
+
+// Drop both result copies: the fresh one in /tmp and the persistent one in
+// /etc. Refused while a scan is running - the engine writes into RESULT.
+function scan_result_clear() {
+	if (scan_running())
+		return { error: 'scan is running - stop it first' };
+	try { unlink(RESULT); } catch (e) {}
+	try { unlink(RESULT_SAVED); } catch (e) {}
+	rpclog('results cleared');
+	return { cleared: true };
+}
+
+// Both logs carry the same "YYYY-MM-DD HH:MM:SS" prefix: the engine writes it
+function merge_logs(sources) {
+	const rows = [];
+
+	// The engine already prefixes its own lines with the "engine" tag (see
+	// engine/timestamps.go). Strip it here so the merged line carries the tag
+	// once instead of showing "engine  engine  ...".
+	const stripOwnTag = function(text, tag) {
+		const t = trim(text);
+		return substr(t, 0, length(tag)) == tag ? trim(substr(t, length(tag))) : t;
+	};
+
+	const collect = function(text, tag) {
+		// Defence against a sparse read: a file truncated while a writer held it
+		// comes back with NUL padding, which would print as one garbage row.
+		const zero = split(text ?? '', '\x00');
+		let clean = '';
+		for (let i = 0; i < length(zero); i++) clean += zero[i];
+		const src = split(clean, '\n');
+		for (let i = 0; i < length(src); i++) {
+			const raw = rtrim(src[i], '\r');
+			if (!length(trim(raw))) continue;
+			const m = match(raw, /^(\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2})\s*(.*)$/);
+			if (m)
+				push(rows, { ts: m[1], tag: tag, text: stripOwnTag(m[2], tag) });
+			else
+				push(rows, { ts: '', tag: tag, text: stripOwnTag(raw, tag) });
+		}
+	};
+
+	for (let i = 0; i < length(sources); i++)
+		collect(sources[i].text, sources[i].tag);
+
+	// Insertion sort by timestamp; untimed entries stay where they are. ucode on
+	// this build has no global sort(), and the streams are a few hundred lines.
+	for (let i = 1; i < length(rows); i++) {
+		const cur = rows[i];
+		if (!length(cur.ts)) continue;
+		let j = i - 1;
+		while (j >= 0 && length(rows[j].ts) && rows[j].ts > cur.ts) {
+			rows[j + 1] = rows[j];
+			j--;
+		}
+		rows[j + 1] = cur;
+	}
+
+	const MAX = 500;
+	const from = length(rows) > MAX ? length(rows) - MAX : 0;
+	let out = '';
+	for (let i = from; i < length(rows); i++)
+		out += (length(rows[i].ts) ? rows[i].ts + '  ' : '') +
+			rows[i].tag + '  ' + rows[i].text + '\n';
+	return out;
+}
+
+function scan_log() {
+	const engine = read_file(LOG) ?? '';
+	const rpc = read_file(RPC_LOG) ?? '';
+	// Registration output joins the same stream: it is the same engine talking,
+	// a different subcommand of the same engine, in the same format.
+	const reg = read_file(REG_LOG) ?? '';
+	return { merged: merge_logs([
+		{ text: engine, tag: 'engine' },
+		{ text: reg, tag: 'engine' },
+		{ text: rpc, tag: 'rpcd' },
+	]) };
+}
+
+function scan_log_clear() {
+	// Safe mid-run: both writers hold append-mode fds, so truncation is a
+	// clean reset and the next line lands at the new EOF.
+	try { writefile(LOG, ''); } catch (e) {}
+	try { writefile(RPC_LOG, ''); } catch (e) {}
+	try { writefile(REG_LOG, ''); } catch (e) {}
+	return { cleared: true };
+}
+
+// What the running (or last) registration said. The page polls this while the
+// account is being minted so the wait has a visible reason instead of a bare
+// seconds counter, and reads it on failure to show why.
+function register_log() {
+	const raw = read_file(REG_LOG) ?? '';
+	// The tail is what matters: the last lines carry the cause of a failure.
+	const MAX = 4000;
+	const text = length(raw) > MAX ? substr(raw, length(raw) - MAX) : raw;
+	return { log: text, running: register_running() };
+}
+
+// ------------------------------------------------------------ registration --
+
+function register_start(renew) {
+	if (register_running())
+		return { error: 'registration already running' };
+	ensure_rundir();
+	let extra = renew ? ' --fresh' : '';
+	// The ladder script owns the attempt order (standard, then zeroblock, then
+	// opera-proxy); its output and the engine output land in REG_LOG.
+	// >> for the same reason as the scan log: scan_log_clear must not leave a
+	// sparse file behind a live registration.
+	const cmd = LADDER + extra + ' >> ' + REG_LOG + ' 2>&1';
+	// Same $! pid capture as scan_start: register_running() reads this pidfile to
+	// tell a live registration from a stale marker.
+	try { unlink(PIDFILE); } catch (e) {}
+	writefile(REG_LOG, '');
+	command('setsid sh -c ' + shellquote('echo $$ > ' + PIDFILE + '; exec ' + cmd) +
+		' < /dev/null > /dev/null 2>&1 &');
+	writefile(REG_MARK, '1');
+	// Bounded wait for the pidfile (as in scan_start): the first page poll must
+	// not read registering=false while setsid is still spawning.
+	let waited = 0;
+	while (waited < 40 && !file_exists(PIDFILE)) {
+		command('sleep 0.05');
+		waited++;
+	}
+	rpclog('register', renew ? 'renew' : 'new');
+	return { started: true };
+}
+
+function delete_account() {
+	try { unlink(ACCOUNT); } catch (e) {}
+	return { deleted: true, account: false };
+}
+
+// ------------------------------------------------------------------ apply ---
+
+// Point an existing uci WireGuard/AmneziaWG interface at a found endpoint.
+function apply_best(req) {
+	const iface = trim_or(req.args?.iface, 'warp');
+	const endpoint = trim_or(req.args?.endpoint, '');
+	if (!length(endpoint))
+		return { error: 'no endpoint given' };
+	const m = match(endpoint, /^(\d+\.\d+\.\d+\.\d+):(\d+)$/);
+	if (!m)
+		return { error: 'bad endpoint: ' + endpoint };
+
+	const check = command('uci -q get network.' + iface + '_peer >/dev/null 2>&1; echo $?');
+	if (trim(check) != '0')
+		return { error: "peer section '" + iface + "_peer' not found" };
+
+	command('uci -q set network.' + iface + '_peer.endpoint_host=' + shellquote(m[1]));
+	command('uci -q set network.' + iface + '_peer.endpoint_port=' + shellquote(m[2]));
+	command('uci -q set network.' + iface + '_peer.persistent_keepalive=25');
+	command('uci -q set network.' + iface + '_peer.allowed_ips=' + shellquote('0.0.0.0/0'));
+	const out = command('uci commit network 2>&1; echo rc=$?');
+	command('/etc/init.d/network reload >/dev/null 2>&1');
+	rpclog('applyBest', iface + ' ' + endpoint);
+	return {
+		ok: true,
+		interface: iface,
+		endpoint: endpoint,
+		host: m[1],
+		port: m[2],
+		uci: out,
+	};
+}
+
+
+// ----------------------------------------------------------------- masque ---
+// MASQUE fork: the MASQUE endpoint a scan found becomes a router interface
+// (proto masque, /lib/netifd/proto/masque.sh) with a firewall zone of its own.
+// No default route: podkop, pbr or a static route decides what goes through.
+
+function valid_masque_endpoint(ep) {
+	if (match(ep, /^\d+\.\d+\.\d+\.\d+:\d+$/)) return true;
+	if (match(ep, /^\[[0-9a-fA-F:]+\]:\d+$/)) return true;
+	return false;
+}
+
+function netifd_knows_masque() {
+	const out = command('ubus call network get_proto_handlers 2>/dev/null');
+	return index(out, '"masque"') >= 0;
+}
+
+function ensure_masque_zone() {
+	// Find a zone named warp; create it with the interface in it.
+	let sec = '';
+	const list = command("uci -q show firewall | sed -n \"s/^firewall\\.\\([^.]*\\)\\.name='" + MASQUE_ZONE + "'$/\\1/p\" | head -1");
+	if (length(list)) sec = list;
+	if (!length(sec)) {
+		sec = command('uci -q add firewall zone');
+		if (!length(sec)) return false;
+		command('uci -q set firewall.' + sec + '.name=' + shellquote(MASQUE_ZONE));
+		command('uci -q set firewall.' + sec + '.input=REJECT');
+		command('uci -q set firewall.' + sec + '.output=ACCEPT');
+		command('uci -q set firewall.' + sec + '.forward=REJECT');
+		command('uci -q set firewall.' + sec + '.masq=1');
+		command('uci -q set firewall.' + sec + '.mtu_fix=1');
+		// LAN clients routed into the tunnel (pbr, a static route) need this;
+		// podkop on the router itself does not, and it costs nothing.
+		const fwd = command('uci -q add firewall forwarding');
+		if (length(fwd)) {
+			command('uci -q set firewall.' + fwd + '.src=lan');
+			command('uci -q set firewall.' + fwd + '.dest=' + shellquote(MASQUE_ZONE));
+		}
+	}
+	const nets = command('uci -q get firewall.' + sec + '.network');
+	if (index(' ' + nets + ' ', ' ' + MASQUE_IFACE + ' ') < 0)
+		command('uci -q add_list firewall.' + sec + '.network=' + shellquote(MASQUE_IFACE));
+	command('uci -q commit firewall');
+	return true;
+}
+
+function masque_apply(req) {
+	const a = req.args ?? {};
+	const endpoint = trim_or(a.endpoint, MASQUE_DEFAULT_ENDPOINT);
+	const transport = (a.transport == 'h2' || a.transport == 'masque-h2') ? 'h2' : 'h3';
+	const sni = trim_or(a.sni, '');
+	if (!valid_masque_endpoint(endpoint))
+		return { error: 'bad endpoint: ' + endpoint };
+	if (match(sni, /[^A-Za-z0-9.-]/))
+		return { error: 'bad SNI: ' + sni };
+	const acct = read_json_file(ACCOUNT);
+	if (!acct || type(acct.masque) != 'object' || !acct.masque.id)
+		return { error: 'the WARP account has no MASQUE device - register it again' };
+	if (!file_exists(MASQUE_PROTO_SCRIPT))
+		return { error: 'netifd handler missing: ' + MASQUE_PROTO_SCRIPT + ' - reinstall the package' };
+
+	const i = 'network.' + MASQUE_IFACE;
+	const existed = length(command('uci -q get ' + i)) > 0;
+	const proto = command('uci -q get ' + i + '.proto');
+	if (existed && proto != 'masque')
+		return { error: "interface '" + MASQUE_IFACE + "' already exists with proto " + proto +
+			' - rename or delete it first' };
+	if (!existed) command('uci -q set ' + i + '=interface');
+	command('uci -q set ' + i + '.proto=masque');
+	command('uci -q set ' + i + '.endpoint=' + shellquote(endpoint));
+	command('uci -q set ' + i + '.transport=' + transport);
+	if (length(sni)) command('uci -q set ' + i + '.sni=' + shellquote(sni));
+	else command('uci -q delete ' + i + '.sni');
+	if (!length(command('uci -q get ' + i + '.mtu'))) command('uci -q set ' + i + '.mtu=1280');
+	command('uci -q set ' + i + '.auto=1');
+	command('uci -q commit network');
+	const zoned = ensure_masque_zone();
+
+	let restarted = false;
+	if (netifd_knows_masque()) {
+		// What /etc/init.d/network reload does, without needing procd.
+		command('ubus call network reload >/dev/null 2>&1');
+		command('ifup ' + MASQUE_IFACE + ' >/dev/null 2>&1');
+	} else {
+		// netifd reads protocol handlers only when it starts, so the first
+		// interface after installing the package needs a network restart. It is
+		// detached: the restart briefly drops this very request's connection.
+		command("setsid sh -c 'sleep 1; /etc/init.d/network restart; /etc/init.d/firewall reload' </dev/null >/dev/null 2>&1 &");
+		restarted = true;
+	}
+	if (zoned && !restarted) command('/etc/init.d/firewall reload >/dev/null 2>&1');
+	rpclog('masqueApply', endpoint + ' ' + transport + (length(sni) ? ' sni ' + sni : '') +
+		(restarted ? ' (network restart)' : ''));
+	return {
+		ok: true,
+		interface: MASQUE_IFACE,
+		endpoint: endpoint,
+		transport: transport,
+		created: !existed,
+		network_restart: restarted,
+		zone: zoned,
+	};
+}
+
+function masque_status() {
+	const i = 'network.' + MASQUE_IFACE;
+	const proto = command('uci -q get ' + i + '.proto');
+	if (proto != 'masque') return { configured: false, interface: MASQUE_IFACE };
+	let st = null;
+	try { st = json(command('ubus call network.interface.' + MASQUE_IFACE + ' status 2>/dev/null')); } catch (e) {}
+	let addr = '';
+	if (st && type(st['ipv4-address']) == 'array' && length(st['ipv4-address']))
+		addr = st['ipv4-address'][0].address ?? '';
+	// The engine's own lines, newest last: netifd logs the daemon's output.
+	const log = command("logread -e 'warp|rrws|masque' 2>/dev/null | tail -n 15");
+	return {
+		configured: true,
+		interface: MASQUE_IFACE,
+		endpoint: command('uci -q get ' + i + '.endpoint'),
+		transport: command('uci -q get ' + i + '.transport') || 'h3',
+		sni: command('uci -q get ' + i + '.sni'),
+		up: st ? (st.up == true) : false,
+		pending: st ? (st.pending == true) : false,
+		uptime: (st && st.uptime != null) ? st.uptime : 0,
+		device: (st && st.l3_device) ? st.l3_device : '',
+		address: addr,
+		error: (st && type(st.errors) == 'array' && length(st.errors)) ? (st.errors[0].code ?? '') : '',
+		handler: netifd_knows_masque(),
+		log: log,
+	};
+}
+
+function masque_down() {
+	command('ifdown ' + MASQUE_IFACE + ' >/dev/null 2>&1');
+	command('uci -q set network.' + MASQUE_IFACE + '.auto=0');
+	command('uci -q commit network');
+	rpclog('masqueDown', MASQUE_IFACE);
+	return { ok: true };
+}
+
+// ------------------------------------------------------------------- table --
+
+const methods = {
+	accountStatus: {
+		call: function() { return account_status(); }
+	},
+	deviceCheck: {
+		call: function() { return device_check(); }
+	},
+	registerLog: {
+		call: function() { return register_log(); }
+	},
+	confBase: {
+		call: function() { return conf_base(); }
+	},
+	version: {
+		call: function() {
+			let v = command("sed -n 's/^Version: //p' /usr/lib/opkg/info/luci-app-rrws.control 2>/dev/null");
+			// OpenWrt 25.12 (apk) has no opkg control file; the engine carries
+			// the same version string.
+			if (!length(v)) v = command(BIN + ' version 2>/dev/null | head -1');
+			return { version: length(v) ? v : 'unknown' };
+		}
+	},
+	register: {
+		call: function() { return register_start(false); }
+	},
+	renewAccount: {
+		call: function() { return register_start(true); }
+	},
+	deleteAccount: {
+		call: function() { return delete_account(); }
+	},
+	getSettings: {
+		call: function() { return get_settings(); }
+	},
+	saveOpts: {
+		// Every accepted argument declared, or ubus rejects the whole call with
+		// "Invalid argument" before the handler ever runs.
+		args: {
+			sample: 0, timeout: 0, jobs: 0, port: 0,
+			jc: 0, jmin: 0, jmax: 0,
+			proto: '', gen_i1: '', i1: '', i1_sni: '', masque_sni: '',
+			tg: false, tg_only: false, tun_ping: false, tun_ping_count: 0,
+			stable_only: false,
+			full: false, ipv6: false, speed: false, speed_top: 0,
+			exclude: [], exclude_nodes: [], include_nodes: [],
+			include_countries: [], exclude_countries: [],
+		},
+		call: function(req) { return save_opts(req); }
+	},
+	scanStart: {
+		call: function(req) { return scan_start(req); }
+	},
+	scanStop: {
+		call: function() { return scan_stop(); }
+	},
+	scanStatus: {
+		call: function() { return scan_status(); }
+	},
+	scanResult: {
+		args: { page: '' },
+		call: function(req) { return scan_result(req); }
+	},
+	scanResultClear: {
+		call: function() { return scan_result_clear(); }
+	},
+	scanLog: {
+		call: function() { return scan_log(); }
+	},
+	scanLogClear: {
+		call: function() { return scan_log_clear(); }
+	},
+	applyBest: {
+		args: { iface: '', endpoint: '' },
+		call: function(req) { return apply_best(req); }
+	},
+	// MASQUE fork: the MASQUE interface.
+	masqueApply: {
+		args: { endpoint: '', transport: '', sni: '' },
+		call: function(req) { return masque_apply(req); }
+	},
+	masqueStatus: {
+		call: function() { return masque_status(); }
+	},
+	masqueDown: {
+		call: function() { return masque_down(); }
+	},
+};
+
+return { 'luci.rrws': methods };

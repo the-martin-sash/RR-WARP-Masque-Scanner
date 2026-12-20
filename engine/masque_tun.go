@@ -1,6 +1,6 @@
 package main
 
-// rrwms: the "tunnel" command keeps one WARP MASQUE connection up behind a
+// MASQUE fork: the "tunnel" command keeps one WARP MASQUE connection up behind a
 // kernel TUN device, so the router gets a real interface (netifd's proto
 // masque, see /lib/netifd/proto/masque.sh) that podkop or a route can use.
 // The scanner's own tunnels run on a userspace stack instead and never touch

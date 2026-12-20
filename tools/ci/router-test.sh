@@ -15,7 +15,7 @@ dump_logs() {
 	step "netifd log"
 	tail -n 80 /tmp/netifd.log 2>/dev/null
 	step "registration log"
-	cat /tmp/rrwms-state/register.log 2>/dev/null | tail -n 40
+	cat /tmp/rrws-state/register.log 2>/dev/null | tail -n 40
 }
 
 step "install"
@@ -24,17 +24,17 @@ if command -v apk >/dev/null 2>&1; then
 	apk update >/dev/null
 	# kmod-tun's own postinst cannot load a module in a container; the host
 	# kernel already has TUN, so its failure is expected and ignored.
-	apk add --allow-untrusted "$PKGS"/luci-app-rrwms-*.apk curl 2>&1 | tail -n 5
+	apk add --allow-untrusted "$PKGS"/luci-app-rrws-*.apk curl 2>&1 | tail -n 5
 else
 	opkg update >/dev/null
-	opkg install "$PKGS"/luci-app-rrwms_*.ipk curl 2>&1 | tail -n 5
+	opkg install "$PKGS"/luci-app-rrws_*.ipk curl 2>&1 | tail -n 5
 fi
-for f in /usr/bin/rrwms /usr/share/rpcd/ucode/luci.rrwms /lib/netifd/proto/masque.sh \
-	/lib/netifd/rrwms-masque-up /usr/share/licenses/luci-app-rrwms/NOTICE; do
+for f in /usr/bin/rrws /usr/share/rpcd/ucode/luci.rrws /lib/netifd/proto/masque.sh \
+	/lib/netifd/rrws-masque-up /usr/share/licenses/luci-app-rrws/NOTICE; do
 	[ -e "$f" ] || fail "not installed: $f"
 done
 [ -x /lib/netifd/proto/masque.sh ] || fail "masque.sh is not executable"
-/usr/bin/rrwms version || fail "engine does not run"
+/usr/bin/rrws version || fail "engine does not run"
 [ "$FAILED" = 0 ] || exit 1
 
 step "services (ubusd, netifd, rpcd)"
@@ -52,15 +52,15 @@ sleep 1
 /sbin/netifd -S > /tmp/netifd.log 2>&1 &
 /sbin/rpcd &
 sleep 3
-ubus list | grep -q '^luci.rrwms$' || { ubus list; fail "rpcd did not load luci.rrwms"; exit 1; }
+ubus list | grep -q '^luci.rrws$' || { ubus list; fail "rpcd did not load luci.rrws"; exit 1; }
 ubus call network get_proto_handlers | grep -q '"masque"' || fail "netifd does not know proto masque"
-ubus call luci.rrwms version
+ubus call luci.rrws version
 
 step "register through the LuCI backend (the package's own ladder)"
-ubus call luci.rrwms register
+ubus call luci.rrws register
 i=0
 while [ $i -lt 150 ]; do
-	st=$(ubus call luci.rrwms accountStatus)
+	st=$(ubus call luci.rrws accountStatus)
 	echo "$st" | grep -q '"registering": false' && echo "$st" | grep -q '"registered": true' && break
 	sleep 2
 	i=$((i + 2))
@@ -70,7 +70,7 @@ echo "$st" | grep -q '"registered": true' || { dump_logs; fail "no account after
 echo "$st" | grep -q '"masque": true' || { dump_logs; fail "the account has no MASQUE device"; exit 1; }
 
 step "MASQUE scan (engine, as the backend runs it)"
-/usr/bin/rrwms scan -a /etc/rrwms-account.json --json -p masque -t 5 -jt 8 -P \
+/usr/bin/rrws scan -a /etc/rrws-account.json --json -p masque -t 5 -jt 8 -P \
 	> /tmp/scan.json 2> /tmp/scan.log
 tail -n 15 /tmp/scan.log
 grep -q '"proto": "masque"' /tmp/scan.json || fail "scan report does not name the protocol"
@@ -96,22 +96,22 @@ check_iface() {
 	trace=$(curl -s --interface warp --max-time 25 https://www.cloudflare.com/cdn-cgi/trace)
 	echo "$trace" | grep -E '^(ip|colo|warp)='
 	echo "$trace" | grep -q '^warp=on' || fail "$label: traffic through warp does not come out of WARP"
-	ubus call luci.rrwms masqueStatus | grep -E '"up"|"endpoint"|"transport"'
+	ubus call luci.rrws masqueStatus | grep -E '"up"|"endpoint"|"transport"'
 }
 
 step "interface warp over HTTP/3 through the backend ($best)"
-ubus call luci.rrwms masqueApply "{\"endpoint\":\"$best\",\"transport\":\"h3\",\"sni\":\"\"}"
+ubus call luci.rrws masqueApply "{\"endpoint\":\"$best\",\"transport\":\"h3\",\"sni\":\"\"}"
 uci show network.warp
 uci show firewall | grep -E "name='warp'|network='warp'|dest='warp'" || fail "no firewall zone for warp"
 check_iface h3
 
 step "interface warp over HTTP/2"
-ubus call luci.rrwms masqueApply '{"endpoint":"162.159.198.2:443","transport":"h2","sni":""}'
+ubus call luci.rrws masqueApply '{"endpoint":"162.159.198.2:443","transport":"h2","sni":""}'
 sleep 3
 check_iface h2
 
 step "switch it off"
-ubus call luci.rrwms masqueDown
+ubus call luci.rrws masqueDown
 sleep 3
 ubus call network.interface.warp status | grep -q '"up": false' || fail "warp is still up after masqueDown"
 [ "$(uci -q get network.warp.auto)" = 0 ] || fail "auto is not 0 after masqueDown"

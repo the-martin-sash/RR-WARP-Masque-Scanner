@@ -348,7 +348,7 @@ func setupFindSNIFlags(fs *flag.FlagSet, o *options) {
 	o.tunPingCheck = true
 }
 
-// rrwms: the tunnel command behind netifd's proto masque.
+// MASQUE fork: the tunnel command behind netifd's proto masque.
 func setupTunnelFlags(fs *flag.FlagSet, o *options) {
 	strFlag(fs, &o.accountPath, defaultAccount, "a", "account")
 	strFlag(fs, &o.endpoint, "", "e", "endpoint")
