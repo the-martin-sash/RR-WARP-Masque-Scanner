@@ -29,8 +29,15 @@ RR_SUM=""
 if [ -n "$RR" ] && ls "$RR"/luci-app-rrws_*.ipk >/dev/null 2>&1 && [ "$PM" = opkg ]; then
 	step "RR WARP Scanner from the Routerich feed, installed first"
 	opkg update >/dev/null
-	# Built for aarch64_cortex-a53; the container is aarch64_generic, which runs it.
-	echo 'arch aarch64_cortex-a53 250' >> /etc/opkg.conf
+	# Built for aarch64_cortex-a53; the container is aarch64_generic, which runs
+	# it. Once opkg.conf names any arch, only the named ones count, so all of
+	# them are listed.
+	cat >> /etc/opkg.conf <<'EOF'
+arch all 1
+arch noarch 1
+arch aarch64_generic 10
+arch aarch64_cortex-a53 20
+EOF
 	opkg install "$RR"/luci-app-rrws_*.ipk 2>&1 | tail -n 5
 	[ -x /usr/bin/rrws ] || fail "luci-app-rrws did not install"
 	RR_SUM=$(md5sum /usr/bin/rrws /usr/share/rpcd/ucode/luci.rrws /usr/share/luci/menu.d/rrws.json 2>/dev/null)

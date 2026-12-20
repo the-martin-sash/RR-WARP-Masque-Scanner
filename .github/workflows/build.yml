@@ -190,11 +190,17 @@ jobs:
           set -e
           mkdir -p rr
           feed=https://packages.routerich.ru/24.10/mediatek/filogic/routerich
-          curl -fsSL "$feed/Packages.gz" | gunzip > rr/Packages || curl -fsSL "$feed/Packages" > rr/Packages
+          curl -fsSL --retry 4 --retry-all-errors "$feed/Packages" > rr/Packages
           f=$(awk '/^Package: luci-app-rrws$/{p=1} p&&/^Filename:/{print $2; exit}' rr/Packages)
           echo "luci-app-rrws: $f"
-          [ -n "$f" ] && curl -fsSL -o "rr/$f" "$feed/$f"
+          [ -n "$f" ]
+          curl -fsSL --retry 4 --retry-all-errors -o "rr/$f.part" "$feed/$f"
+          mv "rr/$f.part" "rr/$f"
           ls -la rr
+
+      - name: Drop a half-downloaded package
+        if: always()
+        run: rm -f rr/*.part
 
       - name: OpenWrt ${{ matrix.openwrt }} - install, register, scan, interface
         run: |
