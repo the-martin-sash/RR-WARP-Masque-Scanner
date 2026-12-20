@@ -7,24 +7,24 @@
 
 import { popen, readfile, writefile, stat, unlink, mkdir } from 'fs';
 
-const BIN = '/usr/bin/rrws';
+const BIN = '/usr/bin/rrwms';
 // The registration ladder: standard, then zeroblock, then opera-proxy.
-const LADDER = '/usr/bin/rrws-register.sh';
+const LADDER = '/usr/bin/rrwms-register.sh';
 // Recorded so a failure report can state what the package was built for;
 // the binary is aarch64, while the package itself is marked 'all' because
 // it is mostly scripts - which is exactly how it lands on wrong hardware.
 const ENGINE_ARCH = 'aarch64_cortex-a53 (mediatek/filogic, Cortex-A53)';
-const BIN_DIR_UCODE = '/usr/share/rpcd/ucode/luci.rrws';
-const ACCOUNT = '/etc/rrws-account.json';
-const SETTINGS = '/etc/rrws-settings.json';
-const RESULT = '/tmp/rrws_result.json';        // fresh scan result
-const RESULT_SAVED = '/etc/rrws-last-result.json'; // survives reboot
+const BIN_DIR_UCODE = '/usr/share/rpcd/ucode/luci.rrwms';
+const ACCOUNT = '/etc/rrwms-account.json';
+const SETTINGS = '/etc/rrwms-settings.json';
+const RESULT = '/tmp/rrwms_result.json';        // fresh scan result
+const RESULT_SAVED = '/etc/rrwms-last-result.json'; // survives reboot
 // State lives in a directory of its own. The name deliberately differs from the
-const RUNDIR = '/tmp/rrws-state';
+const RUNDIR = '/tmp/rrwms-state';
 const PROGRESS = RUNDIR + '/progress';
 const PIDFILE = RUNDIR + '/pid';
 const LOG = RUNDIR + '/scan.log';
-const RPC_LOG = '/tmp/rrws.rpc.log';
+const RPC_LOG = '/tmp/rrwms.rpc.log';
 const SCAN_ID = RUNDIR + '/scanid';
 const REG_LOG = RUNDIR + '/register.log';
 const REG_MARK = RUNDIR + '/registering';
@@ -33,7 +33,7 @@ const REG_MARK = RUNDIR + '/registering';
 // the top of the file: this ucode build mis-resolves a const declared between
 // functions, which surfaced as "left-hand side is not a function" from two
 // unrelated methods (same class of bug as the missing global join()/map()).
-const RRWS_OUI = '24:0f:5e';
+const RRWMS_OUI = '24:0f:5e';
 
 // The engine decides its own protocol default (see engine/warp.go: on this
 // network plain WireGuard tunnels come up and pass no data). Declared here, above
@@ -178,7 +178,7 @@ function ensure_rundir() {
 // Writes one line to the system log. The rpcd ucode environment has no syslog
 // binding here, so logger(1) is the portable route; failures are non-fatal.
 function syslog(msg) {
-	try { command('logger -t rrws ' + shellquote(msg)); } catch (e) {}
+	try { command('logger -t rrwms ' + shellquote(msg)); } catch (e) {}
 }
 
 // Can the engine actually run? `version` is the cheapest subcommand and exits
@@ -298,7 +298,7 @@ function is_local_admin(mac) {
 }
 
 function device_check() {
-	const RRWS_OUI = '24:0f:5e';
+	const RRWMS_OUI = '24:0f:5e';
 	const macs = {};
 	let ouiMatch = false;
 
@@ -318,7 +318,7 @@ function device_check() {
 		if (length(mac) != 17 || mac == '00:00:00:00:00:00') continue;
 		if (is_local_admin(mac)) continue;
 		macs[name] = mac;
-		if (substr(mac, 0, 8) == RRWS_OUI) ouiMatch = true;
+		if (substr(mac, 0, 8) == RRWMS_OUI) ouiMatch = true;
 	}
 
 	let distribId = '';
@@ -628,17 +628,17 @@ function scan_start(req) {
 		return { error: 'no WARP account - register one first' };
 
 	// Refuse to claim a run started when the engine cannot even be executed.
-	// Without this the old code answered {"started": true} with /usr/bin/rrws
+	// Without this the old code answered {"started": true} with /usr/bin/rrwms
 	// missing, and the only trace was "not found" buried in the scan log while
 	// the UI waited for a scan that would never produce anything.
 	if (!file_exists(BIN)) {
 		log_env('движок отсутствует: ' + BIN);
-		return { error: 'engine missing: ' + BIN + ' - package damaged. Details: logread | grep rrws' };
+		return { error: 'engine missing: ' + BIN + ' - package damaged. Details: logread | grep rrwms' };
 	}
 	if (!engine_runs()) {
 		log_env('движок не запускается (' + BIN + ' version не отвечает)');
 		return { error: 'engine will not run - the package is likely built for a different architecture (' +
-			ENGINE_ARCH + '). Details: logread | grep rrws' };
+			ENGINE_ARCH + '). Details: logread | grep rrwms' };
 	}
 
 	// Persist what the run used so the form and the result always agree.
@@ -712,7 +712,7 @@ function scan_start(req) {
 		const tail = read_file(LOG) ?? '';
 		syslog('scanStart: engine did not come up within 2s (pid=' + (length(startedPid) ? startedPid : 'none') +
 			'), вывод: ' + substr(tail, 0, 200));
-		return { error: 'engine did not start - check logread | grep rrws' };
+		return { error: 'engine did not start - check logread | grep rrwms' };
 	}
 	return { started: true };
 }
@@ -1047,7 +1047,7 @@ const methods = {
 	},
 	version: {
 		call: function() {
-			const v = command("sed -n 's/^Version: //p' /usr/lib/opkg/info/luci-app-rrws.control 2>/dev/null");
+			const v = command("sed -n 's/^Version: //p' /usr/lib/opkg/info/luci-app-rrwms.control 2>/dev/null");
 			return { version: length(v) ? v : 'unknown' };
 		}
 	},
@@ -1106,4 +1106,4 @@ const methods = {
 	},
 };
 
-return { 'luci.rrws': methods };
+return { 'luci.rrwms': methods };

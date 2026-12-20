@@ -1,9 +1,9 @@
 {
-	"luci-app-rrws": {
-		"description": "Grant access to RR WARP Scanner",
+	"luci-app-rrwms": {
+		"description": "Grant access to RR WARP Masque Scanner",
 		"read": {
 			"ubus": {
-				"luci.rrws": [
+				"luci.rrwms": [
 					"accountStatus",
 					"deviceCheck",
 					"registerLog",
@@ -19,7 +19,7 @@
 		},
 		"write": {
 			"ubus": {
-				"luci.rrws": [
+				"luci.rrwms": [
 					"register",
 					"renewAccount",
 					"deleteAccount",

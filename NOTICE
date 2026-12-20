@@ -1,0 +1,18 @@
+RR WARP Masque Scanner (luci-app-rrwms)
+https://github.com/the-martin-sash/RR-WARP-Masque-Scanner
+
+This is a fork of RR WARP Scanner (luci-app-rrws)
+https://github.com/dedikar/RR-WARP-Scanner
+Copyright (c) 2026 RRWS contributors, licensed under the Apache License 2.0.
+The fork starts from upstream commit 519c1cc (version 0.3.1-r65).
+
+The scanning engine under engine/ is based on warpscout
+(https://github.com/vernette/warpscout) and warpscout-tg
+(https://github.com/niklzz/warpscout-tg), Copyright (c) 2026 Nikita S.,
+MIT License (engine/LICENSE).
+
+Changes made in this fork (Apache-2.0, section 4b):
+
+- The package, the engine binary, the rpcd object, the LuCI view, the menu
+  entry and every file path are renamed from rrws to rrwms, so the fork can be
+  installed next to the original package without conflicts.

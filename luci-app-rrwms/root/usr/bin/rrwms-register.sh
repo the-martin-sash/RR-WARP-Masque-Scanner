@@ -1,11 +1,11 @@
 #!/bin/sh
-# RRWS registration ladder: standard attempt, then zeroblock, then opera-proxy
-# as the last resort. Launched detached by luci.rrws; stdout and stderr land in
+# RRWMS registration ladder: standard attempt, then zeroblock, then opera-proxy
+# as the last resort. Launched detached by luci.rrwms; stdout and stderr land in
 # the registration log, so every line here is visible on the page.
 
-BIN=/usr/bin/rrws
-ACCOUNT=/etc/rrws-account.json
-MARK=/tmp/rrws-state/registering
+BIN=/usr/bin/rrwms
+ACCOUNT=/etc/rrwms-account.json
+MARK=/tmp/rrwms-state/registering
 ZB=127.0.0.2:19999
 OP=127.0.0.1:18080
 EXTRA="$1"

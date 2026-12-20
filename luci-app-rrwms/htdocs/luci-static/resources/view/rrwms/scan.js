@@ -1,33 +1,33 @@
 'use strict';
 'require view';
 'require ui';
-'require view.rrws.rpc as rrwsRpc';
-'require view.rrws.format as fmt';
-'require view.rrws.widgets as wdg';
-'require view.rrws.css as rrwsCss';
-'require view.rrws.results as resultsView';
+'require view.rrwms.rpc as rrwmsRpc';
+'require view.rrwms.format as fmt';
+'require view.rrwms.widgets as wdg';
+'require view.rrwms.css as rrwmsCss';
+'require view.rrwms.results as resultsView';
 
-// RR WARP Scanner - LuCI front end for the /usr/bin/rrws engine. The page is
+// RR WARP Masque Scanner - LuCI front end for the /usr/bin/rrwms engine. The page is
 // split into sibling modules: rpc (transport), format (conf, badges, colours),
 // widgets (checklists), css (page styles), results (result panel).
 
-var callAccountStatus = rrwsRpc.callAccountStatus;
-var callDeviceCheck   = rrwsRpc.callDeviceCheck;
-var callConfBase      = rrwsRpc.callConfBase;
-var callVersion       = rrwsRpc.callVersion;
-var callGetSettings   = rrwsRpc.callGetSettings;
-var callSaveSettings  = rrwsRpc.callSaveSettings;
-var callScanStart     = rrwsRpc.callScanStart;
-var callScanStop      = rrwsRpc.callScanStop;
-var callScanStatus    = rrwsRpc.callScanStatus;
-var callScanResult    = rrwsRpc.callScanResult;
-var callScanLog       = rrwsRpc.callScanLog;
-var callScanLogClear  = rrwsRpc.callScanLogClear;
-var callRegister      = rrwsRpc.callRegister;
-var callRenewAccount  = rrwsRpc.callRenewAccount;
-var callDeleteAccount = rrwsRpc.callDeleteAccount;
-var callRegisterLog   = rrwsRpc.callRegisterLog;
-var callApplyBest     = rrwsRpc.callApplyBest;
+var callAccountStatus = rrwmsRpc.callAccountStatus;
+var callDeviceCheck   = rrwmsRpc.callDeviceCheck;
+var callConfBase      = rrwmsRpc.callConfBase;
+var callVersion       = rrwmsRpc.callVersion;
+var callGetSettings   = rrwmsRpc.callGetSettings;
+var callSaveSettings  = rrwmsRpc.callSaveSettings;
+var callScanStart     = rrwmsRpc.callScanStart;
+var callScanStop      = rrwmsRpc.callScanStop;
+var callScanStatus    = rrwmsRpc.callScanStatus;
+var callScanResult    = rrwmsRpc.callScanResult;
+var callScanLog       = rrwmsRpc.callScanLog;
+var callScanLogClear  = rrwmsRpc.callScanLogClear;
+var callRegister      = rrwmsRpc.callRegister;
+var callRenewAccount  = rrwmsRpc.callRenewAccount;
+var callDeleteAccount = rrwmsRpc.callDeleteAccount;
+var callRegisterLog   = rrwmsRpc.callRegisterLog;
+var callApplyBest     = rrwmsRpc.callApplyBest;
 
 var mkCheckList     = wdg.mkCheckList;
 var checkListValues = wdg.checkListValues;
@@ -59,7 +59,7 @@ return view.extend({
 		var cs = data[3] || {};
 		var self = this;
 
-		rrwsCss.injectPageCss();
+		rrwmsCss.injectPageCss();
 
 		fmt.setConf(data[2] || {});
 		versionText = cs.version || '?';
@@ -82,7 +82,7 @@ return view.extend({
 				: 'background:#b91c1c;color:#fff;padding:2px 8px;border-radius:3px;font-weight:600'
 		}, acct.registered ? 'ЗАРЕГИСТРИРОВАН' : 'НЕ ЗАРЕГИСТРИРОВАН');
 
-		headerEl.appendChild(E('h2', {}, 'RR WARP Scanner'));
+		headerEl.appendChild(E('h2', {}, 'RR WARP Masque Scanner'));
 		var descr = E('div', { 'class': 'cbi-map-descr' },
 			'Поиск рабочих Cloudflare WARP-эндпоинтов через userspace-движок AmneziaWG. Версия: ');
 		descr.appendChild(appVerEl);
@@ -110,7 +110,7 @@ return view.extend({
 			style: 'display:none;text-decoration:none;cursor:pointer;outline:none;border:1px solid #d9534f;border-radius:4px;padding:10px 12px;box-sizing:border-box;align-items:center;gap:6px'
 		});
 		deviceBanner.appendChild(E('img', {
-			src: L.resource('rrws/logo.png'),
+			src: L.resource('rrwms/logo.png'),
 			style: 'width:40px;height:40px;object-fit:contain;flex-shrink:0'
 		}));
 		deviceBanner.appendChild(E('span', { style: 'color:#4a9eff;font-weight:600' }, 'Информация'));
@@ -147,7 +147,7 @@ return view.extend({
 		if (dev && dev.authorized !== true) {
 			deviceBanner.style.display = 'flex';
 			if (window.console) {
-				console.log('[rrws] foreign device: signals=' +
+				console.log('[rrwms] foreign device: signals=' +
 					JSON.stringify(dev.signals || {}) +
 					' board=' + JSON.stringify(dev.board_name || '') +
 					' distrib=' + JSON.stringify(dev.distrib_id || '') +
@@ -178,7 +178,7 @@ return view.extend({
 		// flex:1 so the block fills the row next to the vendor banner (which is
 		// hidden on supported hardware, leaving this full width). min-width:0
 		// stops long keys from forcing the row wider than the viewport.
-		var sec = E('div', { 'class': 'cbi-section rrws-panel', style: 'flex:1 1 auto;min-width:0' });
+		var sec = E('div', { 'class': 'cbi-section rrwms-panel', style: 'flex:1 1 auto;min-width:0' });
 		sec.appendChild(E('h3', {}, 'Аккаунт WARP'));
 
 		if (acct.registered) {
@@ -356,13 +356,13 @@ return view.extend({
 
 	renderScan: function(s, res0) {
 		var self = this;
-		var sec = E('div', { 'class': 'cbi-section rrws-panel' });
+		var sec = E('div', { 'class': 'cbi-section rrwms-panel' });
 		sec.appendChild(E('h3', {}, 'Сканирование эндпоинтов'));
 
 		var f = function(label, node) {
 			// LuCI's E() honours only ONE child argument; any extra arguments are
 			var row = E('div', { style: 'margin-bottom:8px' });
-			row.appendChild(E('label', { 'class': 'rrws-field-label' }, label));
+			row.appendChild(E('label', { 'class': 'rrwms-field-label' }, label));
 			if (node) row.appendChild(node);
 			return row;
 		};
@@ -494,7 +494,7 @@ return view.extend({
 		};
 
 		var addSection = function(title, hint, selected, choices, placeholder, items, key) {
-			var wrap = E('div', { class: 'cbi-section rrws-panel' });
+			var wrap = E('div', { class: 'cbi-section rrwms-panel' });
 			wrap.appendChild(E('h3', {}, title));
 			wrap.appendChild(E('p', { class: 'text-muted', style: 'margin:2px 0 8px 0' }, hint));
 			var dd = mkCheckList(selected, choices, placeholder);
@@ -519,7 +519,7 @@ return view.extend({
 			s.include_nodes || [], mkChoices(s.nodes || []), 'Только узлы...', 4, 'includeNodes');
 
 		// --- advanced: obfuscation ---------------------------------------
-		var adv = E('div', { 'class': 'cbi-section rrws-panel' });
+		var adv = E('div', { 'class': 'cbi-section rrwms-panel' });
 		adv.appendChild(E('h3', {}, 'Дополнительно: обфускация, порт, IPv6, полный перебор'));
 		var advBody = E('div', {});
 
@@ -562,7 +562,7 @@ return view.extend({
 		sec.appendChild(adv);
 
 		// --- speed test section -------------------------------------------
-		var spSection = E('div', { 'class': 'cbi-section rrws-panel' });
+		var spSection = E('div', { 'class': 'cbi-section rrwms-panel' });
 		spSection.appendChild(E('h3', {}, 'Тест скорости'));
 		spSection.appendChild(E('p', { 'class': 'text-muted', style: 'margin:2px 0 8px 0' },
 			'Замер download внутри туннеля, по одному эндпоинту за раз. Идёт после обычного скана ' +
@@ -639,7 +639,7 @@ return view.extend({
 		this.stopBtn = stopBtn;
 
 		// --- results ------------------------------------------------------
-		var resBox = E('div', { id: 'rrws-results' });
+		var resBox = E('div', { id: 'rrwms-results' });
 		sec.appendChild(resBox);
 		this.resultsEl = resBox;
 		this.renderResults(res0);
@@ -696,7 +696,7 @@ return view.extend({
 		// successful save.
 		if (window.console && (!payload.exclude || !payload.exclude.length) &&
 		    (!payload.exclude_nodes || !payload.exclude_nodes.length)) {
-			console.warn('rrws: saving with no subnet/node selection', payload);
+			console.warn('rrwms: saving with no subnet/node selection', payload);
 		}
 		return callSaveSettings(payload);
 	},
@@ -708,10 +708,10 @@ return view.extend({
 		try {
 			var p = this.collectAndSave();
 			if (p && p.then) p.then(null, function(e) {
-				if (window.console) console.error('rrws persist failed:', e);
+				if (window.console) console.error('rrwms persist failed:', e);
 			});
 		} catch (e) {
-			if (window.console) console.error('rrws persist threw:', e);
+			if (window.console) console.error('rrwms persist threw:', e);
 		}
 	},
 
@@ -805,15 +805,15 @@ return view.extend({
 	},
 
 	renderResults: function(res) {
-		// Rendering lives in view/rrws/results.js; this delegates with the view
+		// Rendering lives in view/rrwms/results.js; this delegates with the view
 		// itself so the module can reach the container and re-render.
 		return resultsView.renderResults(this, res);
 	},
 
 	renderLog: function() {
 		var self = this;
-		var sec = E('div', { 'class': 'cbi-section rrws-panel' });
-		var det = E('details', { 'class': 'rrws-disclosure' });
+		var sec = E('div', { 'class': 'cbi-section rrwms-panel' });
+		var det = E('details', { 'class': 'rrwms-disclosure' });
 		det.appendChild(E('summary', {}, 'Логи'));
 
 		// One merged log, in chronological order, like a chat: the backend

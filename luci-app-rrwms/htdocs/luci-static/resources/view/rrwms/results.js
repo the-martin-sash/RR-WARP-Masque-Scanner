@@ -1,8 +1,8 @@
 'use strict';
 'require baseclass';
 'require ui';
-'require view.rrws.format as fmt';
-'require view.rrws.rpc as rrwsRpc';
+'require view.rrwms.format as fmt';
+'require view.rrwms.rpc as rrwmsRpc';
 
 // The result panel: summary line with node codes, sort bar, endpoint cards,
 // .conf export and result deletion. Receives the view instance so it can read
@@ -69,7 +69,7 @@ function renderResults(view, res) {
 			var blob = new Blob([txt], { type: 'text/plain' });
 			var a = document.createElement('a');
 			a.href = URL.createObjectURL(blob);
-			a.download = 'rrws-configs.txt';
+			a.download = 'rrwms-configs.txt';
 			a.click();
 			setTimeout(function() { URL.revokeObjectURL(a.href); }, 2000);
 		});
@@ -81,7 +81,7 @@ function renderResults(view, res) {
 		delBtn.addEventListener('click', function() {
 			if (!window.confirm('Удалить все результаты скана?'))
 				return;
-			rrwsRpc.ubusCall('luci.rrws', 'scanResultClear', {}).then(function() {
+			rrwmsRpc.ubusCall('luci.rrwms', 'scanResultClear', {}).then(function() {
 				view.renderResults({ endpoints: [] });
 			});
 		});
@@ -228,8 +228,8 @@ function renderResults(view, res) {
 	}
 
 	// The sort bar lives directly under the summary, above the cards.
-	var sortBar = E('div', { 'class': 'rrws-sortbar' });
-	sortBar.appendChild(E('span', { 'class': 'rrws-sortbar-label' }, 'Сортировка:'));
+	var sortBar = E('div', { 'class': 'rrwms-sortbar' });
+	sortBar.appendChild(E('span', { 'class': 'rrwms-sortbar-label' }, 'Сортировка:'));
 	var sortBtns = {};
 	SORTS.forEach(function(s) {
 		// A speed sort with nothing measured would just reorder noise, so the
@@ -254,7 +254,7 @@ function renderResults(view, res) {
 	// Say how many rows the speed sort actually covers: with 20 measured out of
 	// 535 the ordering looks arbitrary until you know why most rows ignore it.
 	if (measuredCount) {
-		var note = E('span', { 'class': 'rrws-sortbar-label' },
+		var note = E('span', { 'class': 'rrwms-sortbar-label' },
 			'замерено ' + measuredCount + ' из ' + list.length);
 		note.title = 'Замер скорости идёт только по эндпоинтам, отобранным движком ' +
 			'(лучший на узел и на подсеть), поэтому они собраны вверху списка, ' +
@@ -319,9 +319,9 @@ function renderResults(view, res) {
 		sorted.forEach(function(r, i) {
 			var isBest = (i === bestIdx);
 			// The left stripe carries the meaning (best / torn / plain) and the rest
-			// of the card's surface comes from the .rrws-card rules, so the list
+			// of the card's surface comes from the .rrwms-card rules, so the list
 			// stays readable at 141 entries instead of turning into one grey slab.
-			var cls = 'rrws-card' + (r.torn ? ' rrws-card-torn' : (isBest ? ' rrws-card-best' : ''));
+			var cls = 'rrwms-card' + (r.torn ? ' rrwms-card-torn' : (isBest ? ' rrwms-card-best' : ''));
 			var row = E('div', { 'class': cls });
 
 			// One row per result: identity on the left, actions pinned right.
@@ -346,7 +346,7 @@ function renderResults(view, res) {
 
 			// Metadata is built as separate spans, not one joined string: only the
 			// values carry colour, and a plain text node cannot be partly styled.
-			var meta = E('div', { 'class': 'rrws-card-meta' });
+			var meta = E('div', { 'class': 'rrwms-card-meta' });
 			var sep = function() { meta.appendChild(document.createTextNode(' • ')); };
 
 			// The node code itself is the accent; the word "узел" stays neutral so
@@ -379,7 +379,7 @@ function renderResults(view, res) {
 			info.appendChild(meta);
 			row.appendChild(info);
 
-			var actions = E('div', { 'class': 'rrws-card-actions', style: 'flex:0 0 auto' });
+			var actions = E('div', { 'class': 'rrwms-card-actions', style: 'flex:0 0 auto' });
 			var cpBtn = E('button', { 'class': 'btn cbi-button cbi-button-action', style: 'font-size:12px' }, 'Скопировать .conf');
 			cpBtn.addEventListener('click', function() { fmt.copyText(fmt.makeConf(r.endpoint), cpBtn); });
 			actions.appendChild(cpBtn);

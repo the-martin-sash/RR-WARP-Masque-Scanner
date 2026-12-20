@@ -1,0 +1,13 @@
+{
+	"admin/services/rrwms": {
+		"title": "RR WARP Masque Scanner",
+		"order": 82,
+		"action": {
+			"type": "view",
+			"path": "rrwms/scan"
+		},
+		"depends": {
+			"acl": [ "luci-app-rrwms" ]
+		}
+	}
+}

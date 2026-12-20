@@ -1,10 +1,15 @@
-# RR WARP Scanner
+# RR WARP Masque Scanner
+
+> Форк [RR WARP Scanner](https://github.com/dedikar/RR-WARP-Scanner) с поддержкой
+> WARP MASQUE: скан эндпоинтов MASQUE (HTTP/3 и HTTP/2) и интерфейс `warp` на
+> роутере, через который можно направлять трафик, например, из podkop.
+> Что изменено по сравнению с оригиналом, перечислено в [NOTICE](NOTICE).
 
 **Поиск рабочих эндпоинтов Cloudflare WARP прямо на роутере. С проверкой, что
 через них действительно работает Telegram.**
 
 [![Platform](https://img.shields.io/badge/OpenWrt-24.10%20%7C%2025.12-blue)](#требования)
-[![Package](https://img.shields.io/badge/package-luci--app--rrws-green)](#установка)
+[![Package](https://img.shields.io/badge/package-luci--app--rrwms-green)](#установка)
 [![Engine](https://img.shields.io/badge/engine-Go%2C%20userspace%20AmneziaWG-orange)](#как-это-работает)
 [![License](https://img.shields.io/badge/license-Apache--2.0-lightgrey)](LICENSE)
 
@@ -14,7 +19,7 @@ WARP, проверяет каждый настоящим туннелем, из�
 
 Движок — статический Go-бинарник с userspace-реализацией AmneziaWG.
 
-![Страница RR WARP Scanner в LuCI](.github/assets/01-overview.png)
+![Страница RR WARP Masque Scanner в LuCI](.github/assets/01-overview.png)
 
 ## Содержание
 
@@ -85,7 +90,7 @@ libc, ca-certificates, luci-base, rpcd-mod-ucode
 После установки открыть страницу с **Ctrl+F5**: LuCI кэширует карту меню, и без
 сброса кэша пункт может не появиться.
 
-Приложение появится в **Services → RR WARP Scanner**.
+Приложение появится в **Services → RR WARP Masque Scanner**.
 
 ## Использование
 
@@ -200,7 +205,7 @@ Telegram между первыми двадцатью строками при с
 
 ```
 LuCI-страница
-   └─ rpcd (ucode) ── /usr/bin/rrws scan --json --progress FILE
+   └─ rpcd (ucode) ── /usr/bin/rrwms scan --json --progress FILE
                         ├─ Фаза 1: какие порты WARP открыты в этой сети
                         ├─ Фаза 2: туннель до каждого адреса, замер, метаданные
                         ├─ Проверка Telegram через туннель (если включена)
@@ -247,10 +252,10 @@ DPI опознаёт протокол. AmneziaWG прячет его, отпра
 набор параметров.
 
 Запускать по SSH, когда обычный скан перестал находить эндпоинты. Прервать —
-`Ctrl+C`, а если процесс остался в фоне, `killall rrws`:
+`Ctrl+C`, а если процесс остался в фоне, `killall rrwms`:
 
 ```sh
-/usr/bin/rrws find-junk -a /etc/rrws-account.json -n 12 -threshold 50
+/usr/bin/rrwms find-junk -a /etc/rrwms-account.json -n 12 -threshold 50
 ```
 
 Найденные `Jc/Jmin/Jmax` потом вписываются в поля выше, и скан повторяется.
@@ -340,8 +345,8 @@ Cloudflare WARP отвечает на четырёх основных UDP-пор
 интернет.
 
 ```bash
-git clone https://github.com/dedikar/RR-WARP-Scanner
-cd RR-WARP-Scanner
+git clone https://github.com/the-martin-sash/RR-WARP-Masque-Scanner
+cd RR-WARP-Masque-Scanner
 ./build.sh
 ```
 
@@ -399,11 +404,13 @@ ipk это gzip-архив, сжимать уже сжатое бессмысл�
 локальный SOCKS-прокси, скан изнутри другого туннеля. Если это нужно, смотрите их
 документацию.
 
-Установка, интерфейс и всё, что описано выше, это наш пакет.
+Установка, интерфейс и всё, что описано выше, — пакет
+[RR WARP Scanner](https://github.com/dedikar/RR-WARP-Scanner) (Apache-2.0).
+Поддержка MASQUE добавлена в этом форке.
 
 ## Лицензия
 
 Apache-2.0. См. [LICENSE](LICENSE).
 
 Текст лицензии апстрима включён в пакет:
-`/usr/share/licenses/luci-app-rrws/warpscout-LICENSE`.
+`/usr/share/licenses/luci-app-rrwms/warpscout-LICENSE`.

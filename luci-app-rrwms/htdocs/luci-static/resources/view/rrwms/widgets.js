@@ -12,7 +12,7 @@ function mkCheckList(selected, choices, placeholder) {
 	for (var i = 0; i < (selected || []).length; i++)
 		sel[String(selected[i]).toUpperCase()] = true;
 
-	var box = E('div', { class: 'rrws-checklist' });
+	var box = E('div', { class: 'rrwms-checklist' });
 	var summary = E('div', {
 		style: 'padding:6px 10px;cursor:pointer;user-select:none;color:#8cf'
 	});

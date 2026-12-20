@@ -2,10 +2,10 @@
 'require baseclass';
 'require rpc';
 
-// Transport to luci.rrws. rpc.declare wrappers for the ubus methods, plus a
+// Transport to luci.rrwms. rpc.declare wrappers for the ubus methods, plus a
 // direct fetch('/ubus/') path for the calls this build's rpc.declare drops.
 
-var XHR_RELOAD_GUARD_KEY = 'rrws:xhr-reload-at';
+var XHR_RELOAD_GUARD_KEY = 'rrwms:xhr-reload-at';
 var XHR_RELOAD_GUARD_WINDOW_MS = 30000;
 
 function isXhrError(e) {
@@ -20,7 +20,7 @@ function forceReloadAfterXhrError() {
 		if (Date.now() - last < XHR_RELOAD_GUARD_WINDOW_MS) return;
 		sessionStorage.setItem(XHR_RELOAD_GUARD_KEY, String(Date.now()));
 	} catch (e) { /* sessionStorage unavailable - reload anyway */ }
-	window.location.replace(window.location.pathname + '?_rrws_xhr_reload=' + Date.now());
+	window.location.replace(window.location.pathname + '?_rrwms_xhr_reload=' + Date.now());
 }
 
 function declare(opts) {
@@ -64,23 +64,23 @@ function ubusCall(object, method, params) {
 
 // Named saveOpts, not saveSettings: LuCI already owns a `saveSettings` on the rpc
 function callSaveSettings(opts) {
-	return ubusCall('luci.rrws', 'saveOpts', opts);
+	return ubusCall('luci.rrwms', 'saveOpts', opts);
 }
 
-var callAccountStatus = declare({ object: 'luci.rrws', method: 'accountStatus', params: {}, reject: false });
-var callDeviceCheck   = declare({ object: 'luci.rrws', method: 'deviceCheck', params: {}, reject: false });
-var callConfBase      = declare({ object: 'luci.rrws', method: 'confBase', params: {}, reject: false });
-var callVersion       = declare({ object: 'luci.rrws', method: 'version', params: {}, reject: false });
-var callGetSettings   = declare({ object: 'luci.rrws', method: 'getSettings', params: {}, reject: false });
-var callScanStart     = declare({ object: 'luci.rrws', method: 'scanStart', params: {}, reject: false });
-var callScanStop      = declare({ object: 'luci.rrws', method: 'scanStop', params: {}, reject: false });
-var callScanStatus    = declare({ object: 'luci.rrws', method: 'scanStatus', params: {}, reject: false });
+var callAccountStatus = declare({ object: 'luci.rrwms', method: 'accountStatus', params: {}, reject: false });
+var callDeviceCheck   = declare({ object: 'luci.rrwms', method: 'deviceCheck', params: {}, reject: false });
+var callConfBase      = declare({ object: 'luci.rrwms', method: 'confBase', params: {}, reject: false });
+var callVersion       = declare({ object: 'luci.rrwms', method: 'version', params: {}, reject: false });
+var callGetSettings   = declare({ object: 'luci.rrwms', method: 'getSettings', params: {}, reject: false });
+var callScanStart     = declare({ object: 'luci.rrwms', method: 'scanStart', params: {}, reject: false });
+var callScanStop      = declare({ object: 'luci.rrwms', method: 'scanStop', params: {}, reject: false });
+var callScanStatus    = declare({ object: 'luci.rrwms', method: 'scanStatus', params: {}, reject: false });
 
 // scanResult travels in pages: a full-pool run is ~1.5MB of JSON and the ubus
 // reply path times out on replies that big. Page 1 carries the run summary;
 // the endpoints of every page are stitched back together here.
 var callScanResult = function() {
-	return ubusCall('luci.rrws', 'scanResult', { page: '1' }).then(function(first) {
+	return ubusCall('luci.rrwms', 'scanResult', { page: '1' }).then(function(first) {
 		var pages = first.pages || 1;
 		var acc = first;
 		var eps = first.endpoints || [];
@@ -90,7 +90,7 @@ var callScanResult = function() {
 				acc.endpoints = eps;
 				return acc;
 			}
-			return ubusCall('luci.rrws', 'scanResult', { page: String(p) }).then(function(r) {
+			return ubusCall('luci.rrwms', 'scanResult', { page: String(p) }).then(function(r) {
 				eps = eps.concat(r.endpoints || []);
 				return next();
 			});
@@ -100,13 +100,13 @@ var callScanResult = function() {
 	});
 };
 
-var callScanLog       = declare({ object: 'luci.rrws', method: 'scanLog', params: {}, reject: false });
-var callScanLogClear  = declare({ object: 'luci.rrws', method: 'scanLogClear', params: {}, reject: false });
-var callRegister      = declare({ object: 'luci.rrws', method: 'register', params: {}, reject: false });
-var callRenewAccount  = declare({ object: 'luci.rrws', method: 'renewAccount', params: {}, reject: false });
-var callDeleteAccount = declare({ object: 'luci.rrws', method: 'deleteAccount', params: {}, reject: false });
-var callRegisterLog   = declare({ object: 'luci.rrws', method: 'registerLog', params: {}, reject: false });
-var callApplyBest     = declare({ object: 'luci.rrws', method: 'applyBest', params: { iface: 'iface', endpoint: 'endpoint' }, reject: false });
+var callScanLog       = declare({ object: 'luci.rrwms', method: 'scanLog', params: {}, reject: false });
+var callScanLogClear  = declare({ object: 'luci.rrwms', method: 'scanLogClear', params: {}, reject: false });
+var callRegister      = declare({ object: 'luci.rrwms', method: 'register', params: {}, reject: false });
+var callRenewAccount  = declare({ object: 'luci.rrwms', method: 'renewAccount', params: {}, reject: false });
+var callDeleteAccount = declare({ object: 'luci.rrwms', method: 'deleteAccount', params: {}, reject: false });
+var callRegisterLog   = declare({ object: 'luci.rrwms', method: 'registerLog', params: {}, reject: false });
+var callApplyBest     = declare({ object: 'luci.rrwms', method: 'applyBest', params: { iface: 'iface', endpoint: 'endpoint' }, reject: false });
 
 return baseclass.extend({
 	declare: declare,
