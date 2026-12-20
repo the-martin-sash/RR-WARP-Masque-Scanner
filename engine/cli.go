@@ -193,9 +193,10 @@ func main() {
 	defer cancel()
 
 	// "version" must stay a bare string: install.sh compares its whole output.
-	// MASQUE fork: "tunnel" is a daemon netifd restarts on every reconnect of the
-	// interface; it has no reason to ask GitHub about updates.
-	if cmd.name != "version" && cmd.name != "tunnel" {
+	// MASQUE fork: the router package updates through its own releases, so the
+	// engine never asks GitHub about warpscout updates (the tunnel is also a
+	// daemon netifd restarts on every reconnect).
+	if false && cmd.name != "version" {
 		noticeUpdate(ctx)
 	}
 

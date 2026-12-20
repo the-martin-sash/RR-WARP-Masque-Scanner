@@ -1,0 +1,527 @@
+#!/usr/bin/ucode
+
+// rpcd backend of luci-app-warp-masque: the WARP account with its MASQUE
+// device, MASQUE scans and the "masque" router interface.
+//
+// Written in the style of RR WARP Scanner's luci.rrws (same engine, same
+// registration ladder), and with the same care for the ucode build on these
+// routers: every const at the top, no forward references, no global
+// join()/map()/sort()/lower(), and no 'use strict'.
+
+import { popen, readfile, writefile, stat, unlink } from 'fs';
+
+const BIN = '/usr/bin/warp-masque';
+const LADDER = '/usr/bin/warp-masque-register.sh';
+const ACCOUNT = '/etc/warp-masque.json';
+const SETTINGS = '/etc/warp-masque-settings.json';
+const RESULT_SAVED = '/etc/warp-masque-last-result.json';
+const RUNDIR = '/tmp/warp-masque-state';
+const RESULT = RUNDIR + '/result.json';
+const PROGRESS = RUNDIR + '/progress';
+const PIDFILE = RUNDIR + '/pid';
+const REG_PIDFILE = RUNDIR + '/register.pid';
+const LOG = RUNDIR + '/scan.log';
+const REG_LOG = RUNDIR + '/register.log';
+const REG_MARK = RUNDIR + '/registering';
+const RPC_LOG = RUNDIR + '/rpc.log';
+
+// The interface and its firewall zone. Not "warp": Routerich's own packages
+// (RR WARP Scanner, ZeroBlock) use that name for their AmneziaWG interface.
+const IFACE = 'masque';
+const ZONE = 'masque';
+const PROTO_SCRIPT = '/lib/netifd/proto/masque.sh';
+const DEFAULT_ENDPOINT = '162.159.198.1:443';
+
+const DEFAULTS = {
+	proto: 'masque',     // masque (HTTP/3) or masque-h2 (HTTP/2)
+	sni: '',             // empty: the engine default
+	pq: 0,               // post-quantum key exchange; off = P-256
+	ipv6: 0,             // the account's IPv6 address on the interface
+	ipv6_pool: 0,        // scan the IPv6 MASQUE addresses
+	timeout: 5,
+	jobs: 8,
+	sample: 25,          // HTTP/2 only: addresses per /24
+	port: 0,             // 0: every MASQUE port
+	tg: 1,
+	tun_ping: 1,
+};
+const SETTING_KEYS = ['proto', 'sni', 'pq', 'ipv6', 'ipv6_pool', 'timeout', 'jobs',
+	'sample', 'port', 'tg', 'tun_ping'];
+
+// ---------------------------------------------------------------- helpers --
+
+function read_file(p) {
+	try { return readfile(p); } catch (e) { return null; }
+}
+
+function file_exists(p) {
+	try { return stat(p) != null; } catch (e) { return false; }
+}
+
+function to_int(v, dflt) {
+	const n = int(v);
+	return (n == null || n != n) ? dflt : n;
+}
+
+function clamp(n, lo, hi) {
+	if (n < lo) return lo;
+	if (n > hi) return hi;
+	return n;
+}
+
+function trim_or(v, dflt) {
+	const s = v == null ? '' : '' + v;
+	return length(trim(s)) ? trim(s) : dflt;
+}
+
+function shellquote(s) {
+	return "'" + replace('' + s, "'", "'\\''") + "'";
+}
+
+function command(cmd) {
+	try { return trim(popen(cmd)?.read?.('all') ?? ''); } catch (e) { return ''; }
+}
+
+function json_escape(s) {
+	s = '' + s;
+	s = replace(s, '\\', '\\\\');
+	s = replace(s, '"', '\\"');
+	s = replace(s, '\n', '\\n');
+	s = replace(s, '\r', '\\r');
+	s = replace(s, '\t', '\\t');
+	return s;
+}
+
+function read_json_file(p) {
+	const raw = read_file(p);
+	if (!raw || !length(trim(raw))) return null;
+	try { return json(raw); } catch (e) { return null; }
+}
+
+// fs.mkdir() on this ucode build does not create the directory.
+function ensure_rundir() {
+	if (!file_exists(RUNDIR)) command('mkdir -p ' + shellquote(RUNDIR));
+}
+
+function stamp() {
+	const s = command('date "+%Y-%m-%d %H:%M:%S"');
+	return length(s) ? s : '' + time();
+}
+
+function rpclog(method, detail) {
+	try {
+		ensure_rundir();
+		let prev = read_file(RPC_LOG) ?? '';
+		if (length(prev) > 32768) prev = substr(prev, length(prev) - 16384);
+		writefile(RPC_LOG, prev + stamp() + '  rpcd  ' + method + '  ' + (detail ?? '') + '\n');
+	} catch (e) {}
+}
+
+function pid_alive(pidfile) {
+	const pid = trim(read_file(pidfile) ?? '');
+	return length(pid) > 0 && file_exists('/proc/' + pid);
+}
+
+// Starts cmd detached in its own session and waits (bounded) for its pid.
+function spawn(cmd, pidfile) {
+	try { unlink(pidfile); } catch (e) {}
+	command('setsid sh -c ' + shellquote('echo $$ > ' + pidfile + '; exec ' + cmd) +
+		' < /dev/null > /dev/null 2>&1 &');
+	let waited = 0;
+	while (waited < 40 && !file_exists(pidfile)) {
+		command('sleep 1');
+		waited += 20;
+	}
+	return pid_alive(pidfile);
+}
+
+function engine_runs() {
+	if (!file_exists(BIN)) return false;
+	const out = command(BIN + ' version 2>&1');
+	return length(out) > 0 && !match(out, /not found|Exec format error|Illegal instruction|Permission denied|No such file/);
+}
+
+// ---------------------------------------------------------------- account ---
+
+function register_running() {
+	return file_exists(REG_MARK) && pid_alive(REG_PIDFILE);
+}
+
+function masque_device() {
+	const a = read_json_file(ACCOUNT);
+	if (!a || type(a.masque) != 'object' || !a.masque.id) return null;
+	return a.masque;
+}
+
+function account_status() {
+	const m = masque_device();
+	return {
+		registered: m != null,
+		registering: register_running(),
+		id: m ? (m.id ?? '') : '',
+		ipv4: m ? (m.ipv4 ?? '') : '',
+		ipv6: m ? (m.ipv6 ?? '') : '',
+	};
+}
+
+function register_start(renew) {
+	if (register_running())
+		return { error: 'registration already running' };
+	if (!engine_runs())
+		return { error: 'engine will not run: ' + BIN + ' (package built for aarch64_cortex-a53)' };
+	ensure_rundir();
+	writefile(REG_LOG, '');
+	writefile(REG_MARK, '1');
+	const cmd = LADDER + (renew ? ' --fresh' : '') + ' >> ' + REG_LOG + ' 2>&1';
+	spawn(cmd, REG_PIDFILE);
+	rpclog('register', renew ? 'renew' : 'new');
+	return { started: true };
+}
+
+function register_log() {
+	const raw = read_file(REG_LOG) ?? '';
+	const MAX = 4000;
+	return {
+		log: length(raw) > MAX ? substr(raw, length(raw) - MAX) : raw,
+		running: register_running(),
+	};
+}
+
+function delete_account() {
+	if (register_running()) return { error: 'registration is running' };
+	try { unlink(ACCOUNT); } catch (e) {}
+	rpclog('deleteAccount', '');
+	return { deleted: true };
+}
+
+// What the page needs to build a usque config.json for an endpoint - the
+// fields the engine's renderMasqueConf writes.
+function conf_base() {
+	const m = masque_device();
+	if (!m) return { registered: false };
+	return {
+		registered: true,
+		private_key: m.private_key ?? '',
+		endpoint_pub_key: m.peer_public_key ?? '',
+		id: m.id ?? '',
+		access_token: m.token ?? '',
+		ipv4: m.ipv4 ?? '',
+		ipv6: m.ipv6 ?? '',
+	};
+}
+
+// --------------------------------------------------------------- settings ---
+
+function get_settings() {
+	const s = read_json_file(SETTINGS) ?? {};
+	const out = {};
+	for (let i = 0; i < length(SETTING_KEYS); i++) {
+		const k = SETTING_KEYS[i];
+		out[k] = (s[k] != null) ? s[k] : DEFAULTS[k];
+	}
+	return out;
+}
+
+function save_opts(req) {
+	const a = req.args ?? {};
+	const m = get_settings();
+	if (a.proto != null) m.proto = (a.proto == 'masque-h2') ? 'masque-h2' : 'masque';
+	if (a.sni != null) m.sni = trim_or(a.sni, '');
+	if (match(m.sni, /[^A-Za-z0-9.-]/)) return { error: 'bad SNI: ' + m.sni };
+	if (a.pq != null) m.pq = a.pq ? 1 : 0;
+	if (a.ipv6 != null) m.ipv6 = a.ipv6 ? 1 : 0;
+	if (a.ipv6_pool != null) m.ipv6_pool = a.ipv6_pool ? 1 : 0;
+	if (a.timeout != null) m.timeout = clamp(to_int(a.timeout, DEFAULTS.timeout), 1, 30);
+	if (a.jobs != null) m.jobs = clamp(to_int(a.jobs, DEFAULTS.jobs), 1, 64);
+	if (a.sample != null) m.sample = clamp(to_int(a.sample, DEFAULTS.sample), 1, 256);
+	if (a.port != null) m.port = clamp(to_int(a.port, 0), 0, 65535);
+	if (a.tg != null) m.tg = a.tg ? 1 : 0;
+	if (a.tun_ping != null) m.tun_ping = a.tun_ping ? 1 : 0;
+	const body =
+		'{"proto":"' + json_escape(m.proto) + '"' +
+		',"sni":"' + json_escape(m.sni) + '"' +
+		',"pq":' + m.pq +
+		',"ipv6":' + m.ipv6 +
+		',"ipv6_pool":' + m.ipv6_pool +
+		',"timeout":' + m.timeout +
+		',"jobs":' + m.jobs +
+		',"sample":' + m.sample +
+		',"port":' + m.port +
+		',"tg":' + m.tg +
+		',"tun_ping":' + m.tun_ping +
+		'}';
+	try { writefile(SETTINGS, body); } catch (e) { return { error: 'cannot write settings: ' + e }; }
+	return { saved: true, settings: get_settings() };
+}
+
+// ------------------------------------------------------------------- scan ---
+
+function scan_running() {
+	return pid_alive(PIDFILE);
+}
+
+function scan_start() {
+	if (scan_running()) return { error: 'scan already running' };
+	if (!masque_device()) return { error: 'no WARP account with a MASQUE device - register first' };
+	if (!engine_runs()) return { error: 'engine will not run: ' + BIN };
+	const s = get_settings();
+	ensure_rundir();
+	if (file_exists(RESULT)) {
+		const prev = read_file(RESULT);
+		if (prev != null && length(prev)) writefile(RESULT_SAVED, prev);
+	}
+	try { unlink(RESULT); } catch (e) {}
+	writefile(PROGRESS, 'starting\n');
+	writefile(LOG, '');
+
+	let cmd = BIN + ' scan -a ' + shellquote(ACCOUNT) + ' --json --progress ' + shellquote(PROGRESS) +
+		' -p ' + shellquote(s.proto) + ' -t ' + s.timeout + ' -jt ' + s.jobs;
+	if (s.proto == 'masque-h2') cmd += ' -n ' + s.sample;
+	if (s.port) cmd += ' --port ' + s.port;
+	if (s.ipv6_pool) cmd += ' -6';
+	if (s.tun_ping) cmd += ' -P';
+	if (s.tg) cmd += ' --tg';
+	if (length(s.sni)) cmd += ' --masque-sni ' + shellquote(s.sni);
+	if (s.pq) cmd += ' --masque-pq';
+	cmd += ' > ' + RESULT + ' 2>> ' + LOG;
+
+	const alive = spawn(cmd, PIDFILE);
+	rpclog('scanStart', s.proto + (length(s.sni) ? ' sni ' + s.sni : '') + (s.pq ? ' pq' : '') +
+		(alive ? '' : ' - FAILED TO START'));
+	if (!alive) return { error: 'engine did not start - see the log' };
+	return { started: true };
+}
+
+function scan_stop() {
+	if (!scan_running()) return { stopped: false };
+	const pid = trim(read_file(PIDFILE) ?? '');
+	if (length(pid)) command('kill -TERM ' + pid + ' 2>/dev/null');
+	try { unlink(PIDFILE); } catch (e) {}
+	rpclog('scanStop', 'pid ' + pid);
+	return { stopped: true };
+}
+
+function scan_status() {
+	const running = scan_running();
+	const line = trim(read_file(PROGRESS) ?? '');
+	let phase = 'idle', done = 0, total = 0;
+	if (length(line)) {
+		const parts = split(line, ':');
+		if (parts[0] == 'done') phase = 'done';
+		else if (length(parts) >= 3) {
+			phase = parts[0];
+			done = to_int(parts[1], 0);
+			total = to_int(parts[2], 0);
+		} else if (parts[0] == 'starting') phase = 'starting';
+	}
+	if (!running && phase != 'done' && phase != 'idle') phase = (phase == 'starting' ? 'idle' : 'done');
+	if (phase == 'done' && !running) {
+		const cur = read_file(RESULT);
+		if (cur != null && length(cur)) {
+			let a = null, b = null;
+			try { a = stat(RESULT); } catch (e) {}
+			try { b = stat(RESULT_SAVED); } catch (e) {}
+			if (!b || (a && a.mtime > b.mtime)) writefile(RESULT_SAVED, cur);
+		}
+	}
+	let percent = 0;
+	if (phase == 'done') percent = 100;
+	else if (total > 0) percent = int(done * 100 / total);
+	return { running, phase, done, total, percent };
+}
+
+function scan_result() {
+	let st = null;
+	try { st = stat(RESULT); } catch (e) {}
+	const fresh = st != null && st.size > 0;
+	const d = read_json_file(fresh ? RESULT : RESULT_SAVED);
+	if (!d) return { endpoints: [], working: 0, probed: 0, proto: '' };
+	return {
+		endpoints: d.endpoints ?? [],
+		working: d.working ?? 0,
+		probed: d.probed ?? 0,
+		tg_total: d.tg_total ?? 5,
+		proto: d.proto ?? '',
+		error_text: d.error ?? '',
+		saved: !fresh,
+	};
+}
+
+function scan_result_clear() {
+	if (scan_running()) return { error: 'scan is running - stop it first' };
+	try { unlink(RESULT); } catch (e) {}
+	try { unlink(RESULT_SAVED); } catch (e) {}
+	return { cleared: true };
+}
+
+function tail_text(p, max) {
+	const raw = read_file(p) ?? '';
+	return length(raw) > max ? substr(raw, length(raw) - max) : raw;
+}
+
+function scan_log() {
+	return {
+		scan: tail_text(LOG, 12000),
+		register: tail_text(REG_LOG, 6000),
+		rpc: tail_text(RPC_LOG, 4000),
+	};
+}
+
+// -------------------------------------------------------------- interface ---
+
+function valid_endpoint(ep) {
+	if (match(ep, /^\d+\.\d+\.\d+\.\d+:\d+$/)) return true;
+	if (match(ep, /^\[[0-9a-fA-F:]+\]:\d+$/)) return true;
+	return false;
+}
+
+function netifd_knows_masque() {
+	return index(command('ubus call network get_proto_handlers 2>/dev/null'), '"masque"') >= 0;
+}
+
+function ensure_zone() {
+	let sec = command("uci -q show firewall | sed -n \"s/^firewall\\.\\([^.]*\\)\\.name='" + ZONE + "'$/\\1/p\" | head -1");
+	if (!length(sec)) {
+		sec = command('uci -q add firewall zone');
+		if (!length(sec)) return false;
+		command('uci -q set firewall.' + sec + '.name=' + ZONE);
+		command('uci -q set firewall.' + sec + '.input=REJECT');
+		command('uci -q set firewall.' + sec + '.output=ACCEPT');
+		command('uci -q set firewall.' + sec + '.forward=REJECT');
+		command('uci -q set firewall.' + sec + '.masq=1');
+		command('uci -q set firewall.' + sec + '.mtu_fix=1');
+		// For LAN clients routed into the tunnel (pbr, a static route); routing
+		// tools on the router itself do not need it, and it costs nothing.
+		const fwd = command('uci -q add firewall forwarding');
+		if (length(fwd)) {
+			command('uci -q set firewall.' + fwd + '.src=lan');
+			command('uci -q set firewall.' + fwd + '.dest=' + ZONE);
+		}
+	}
+	const nets = command('uci -q get firewall.' + sec + '.network');
+	if (index(' ' + nets + ' ', ' ' + IFACE + ' ') < 0)
+		command('uci -q add_list firewall.' + sec + '.network=' + IFACE);
+	command('uci -q commit firewall');
+	return true;
+}
+
+function iface_apply(req) {
+	const a = req.args ?? {};
+	const endpoint = trim_or(a.endpoint, DEFAULT_ENDPOINT);
+	const transport = (a.transport == 'h2' || a.transport == 'masque-h2') ? 'h2' : 'h3';
+	const sni = trim_or(a.sni, '');
+	if (!valid_endpoint(endpoint)) return { error: 'bad endpoint: ' + endpoint };
+	if (match(sni, /[^A-Za-z0-9.-]/)) return { error: 'bad SNI: ' + sni };
+	if (!masque_device()) return { error: 'no WARP account with a MASQUE device - register first' };
+	if (!file_exists(PROTO_SCRIPT)) return { error: 'netifd handler missing: ' + PROTO_SCRIPT };
+
+	const i = 'network.' + IFACE;
+	const existed = length(command('uci -q get ' + i)) > 0;
+	const proto = command('uci -q get ' + i + '.proto');
+	if (existed && proto != 'masque')
+		return { error: "interface '" + IFACE + "' already exists with proto " + proto };
+	if (!existed) command('uci -q set ' + i + '=interface');
+	command('uci -q set ' + i + '.proto=masque');
+	command('uci -q set ' + i + '.endpoint=' + shellquote(endpoint));
+	command('uci -q set ' + i + '.transport=' + transport);
+	if (length(sni)) command('uci -q set ' + i + '.sni=' + shellquote(sni));
+	else command('uci -q delete ' + i + '.sni');
+	command('uci -q set ' + i + '.pq=' + (a.pq ? '1' : '0'));
+	command('uci -q set ' + i + '.ipv6=' + (a.ipv6 ? '1' : '0'));
+	if (!length(command('uci -q get ' + i + '.mtu'))) command('uci -q set ' + i + '.mtu=1280');
+	command('uci -q set ' + i + '.auto=1');
+	command('uci -q commit network');
+	const zoned = ensure_zone();
+
+	let restarted = false;
+	if (netifd_knows_masque()) {
+		command('ubus call network reload >/dev/null 2>&1');
+		command('ifup ' + IFACE + ' >/dev/null 2>&1');
+		if (zoned) command('/etc/init.d/firewall reload >/dev/null 2>&1');
+	} else {
+		// netifd reads protocol handlers only when it starts: the first interface
+		// after installing the package needs a network restart. Detached, because
+		// the restart drops this very request's connection for a moment.
+		command("setsid sh -c 'sleep 1; /etc/init.d/network restart; /etc/init.d/firewall reload' </dev/null >/dev/null 2>&1 &");
+		restarted = true;
+	}
+	rpclog('ifaceApply', endpoint + ' ' + transport + (length(sni) ? ' sni ' + sni : '') +
+		(a.pq ? ' pq' : '') + (a.ipv6 ? ' ipv6' : '') + (restarted ? ' (network restart)' : ''));
+	return { ok: true, interface: IFACE, endpoint, transport, created: !existed,
+		network_restart: restarted, zone: zoned };
+}
+
+function iface_status() {
+	const i = 'network.' + IFACE;
+	if (command('uci -q get ' + i + '.proto') != 'masque')
+		return { configured: false, interface: IFACE, handler: netifd_knows_masque() };
+	let st = null;
+	try { st = json(command('ubus call network.interface.' + IFACE + ' status 2>/dev/null')); } catch (e) {}
+	let addr = '';
+	if (st && type(st['ipv4-address']) == 'array' && length(st['ipv4-address']))
+		addr = st['ipv4-address'][0].address ?? '';
+	return {
+		configured: true,
+		interface: IFACE,
+		endpoint: command('uci -q get ' + i + '.endpoint'),
+		transport: command('uci -q get ' + i + '.transport') || 'h3',
+		sni: command('uci -q get ' + i + '.sni'),
+		pq: command('uci -q get ' + i + '.pq') == '1',
+		ipv6: command('uci -q get ' + i + '.ipv6') == '1',
+		auto: command('uci -q get ' + i + '.auto') != '0',
+		up: st ? (st.up == true) : false,
+		pending: st ? (st.pending == true) : false,
+		uptime: (st && st.uptime != null) ? st.uptime : 0,
+		device: (st && st.l3_device) ? st.l3_device : '',
+		address: addr,
+		error: (st && type(st.errors) == 'array' && length(st.errors)) ? (st.errors[0].code ?? '') : '',
+		handler: netifd_knows_masque(),
+		log: command("logread -e 'masque' 2>/dev/null | tail -n 20"),
+	};
+}
+
+function iface_down() {
+	command('ifdown ' + IFACE + ' >/dev/null 2>&1');
+	command('uci -q set network.' + IFACE + '.auto=0');
+	command('uci -q commit network');
+	rpclog('ifaceDown', IFACE);
+	return { ok: true };
+}
+
+function version() {
+	let v = command("sed -n 's/^Version: //p' /usr/lib/opkg/info/luci-app-warp-masque.control 2>/dev/null");
+	if (!length(v)) v = command(BIN + ' version 2>/dev/null | head -1');
+	return { version: length(v) ? v : 'unknown' };
+}
+
+// ------------------------------------------------------------------- table --
+
+const methods = {
+	accountStatus: { call: function() { return account_status(); } },
+	registerLog: { call: function() { return register_log(); } },
+	register: { call: function() { return register_start(false); } },
+	renewAccount: { call: function() { return register_start(true); } },
+	deleteAccount: { call: function() { return delete_account(); } },
+	confBase: { call: function() { return conf_base(); } },
+	version: { call: function() { return version(); } },
+	getSettings: { call: function() { return get_settings(); } },
+	saveOpts: {
+		args: { proto: '', sni: '', pq: false, ipv6: false, ipv6_pool: false, timeout: 0,
+			jobs: 0, sample: 0, port: 0, tg: false, tun_ping: false },
+		call: function(req) { return save_opts(req); }
+	},
+	scanStart: { call: function() { return scan_start(); } },
+	scanStop: { call: function() { return scan_stop(); } },
+	scanStatus: { call: function() { return scan_status(); } },
+	scanResult: { call: function() { return scan_result(); } },
+	scanResultClear: { call: function() { return scan_result_clear(); } },
+	scanLog: { call: function() { return scan_log(); } },
+	ifaceApply: {
+		args: { endpoint: '', transport: '', sni: '', pq: false, ipv6: false },
+		call: function(req) { return iface_apply(req); }
+	},
+	ifaceStatus: { call: function() { return iface_status(); } },
+	ifaceDown: { call: function() { return iface_down(); } },
+};
+
+return { 'luci.warpmasque': methods };

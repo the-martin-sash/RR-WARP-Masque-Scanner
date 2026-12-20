@@ -1,0 +1,13 @@
+{
+	"admin/services/warp-masque": {
+		"title": "WARP MASQUE",
+		"order": 83,
+		"action": {
+			"type": "view",
+			"path": "warp-masque/main"
+		},
+		"depends": {
+			"acl": [ "luci-app-warp-masque" ]
+		}
+	}
+}

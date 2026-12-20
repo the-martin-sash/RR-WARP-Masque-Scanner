@@ -1,4 +1,4 @@
-# Build luci-app-rrws for OpenWrt 24.10 (.ipk) and 25.12 (.apk).
+# Build luci-app-warp-masque for OpenWrt 24.10 (.ipk) and 25.12 (.apk).
 #
 # Every push to a branch runs the engine tests and builds both packages. A push
 # to main or masque, or a manual run, also publishes them as a test pre-release
@@ -7,7 +7,7 @@ name: build
 
 on:
   push:
-    branches: [ main, masque, 'rrws/**' ]
+    branches: [ main, masque ]
     tags: [ 'v*' ]
   pull_request:
   workflow_dispatch:
@@ -56,7 +56,7 @@ jobs:
         run: |
           set -e
           # The page: every view module must parse.
-          for f in luci-app-rrws/htdocs/luci-static/resources/view/rrws/*.js; do
+          for f in luci-app-warp-masque/htdocs/luci-static/resources/view/warp-masque/*.js; do
             node -e "new Function(require('fs').readFileSync('$f','utf8').replace(/^'(use strict|require [^']*)';\$/mg,''))" \
               || { echo "JS syntax error in $f"; exit 1; }
           done
@@ -67,17 +67,20 @@ jobs:
             -DNL80211_SUPPORT=OFF -DDEBUG_SUPPORT=OFF -DLOG_SUPPORT=OFF -DDIGEST_SUPPORT=OFF \
             -DSOCKET_SUPPORT=OFF -DZLIB_SUPPORT=OFF -DIO_SUPPORT=OFF >/dev/null
           cmake --build /tmp/ucode/build -j"$(nproc)" >/dev/null
-          /tmp/ucode/build/ucode -L /tmp/ucode/build -c -o /tmp/luci.rrws.uc \
-            luci-app-rrws/root/usr/share/rpcd/ucode/luci.rrws
+          /tmp/ucode/build/ucode -L /tmp/ucode/build -c -o /tmp/luci.warpmasque.uc \
+            luci-app-warp-masque/root/usr/share/rpcd/ucode/luci.warpmasque
           echo "ucode: backend compiles"
           # Shell scripts that run on the router.
-          for f in luci-app-rrws/root/usr/bin/rrws-register.sh \
-                   luci-app-rrws/root/lib/netifd/proto/masque.sh \
-                   luci-app-rrws/root/lib/netifd/rrws-masque-up; do
+          for f in luci-app-warp-masque/root/usr/bin/warp-masque-register.sh \
+                   luci-app-warp-masque/root/lib/netifd/proto/masque.sh \
+                   luci-app-warp-masque/root/lib/netifd/warp-masque-up; do
             sh -n "$f"
           done
-          shellcheck -s sh -S error luci-app-rrws/root/lib/netifd/proto/masque.sh \
-            luci-app-rrws/root/lib/netifd/rrws-masque-up
+          shellcheck -s sh -S error luci-app-warp-masque/root/lib/netifd/proto/masque.sh \
+            luci-app-warp-masque/root/lib/netifd/warp-masque-up \
+            luci-app-warp-masque/root/usr/bin/warp-masque-register.sh
+          python3 -c "import json,sys;[json.load(open(f)) for f in sys.argv[1:]]" \
+            luci-app-warp-masque/root/usr/share/rpcd/acl.d/*.json luci-app-warp-masque/root/usr/share/luci/menu.d/*.json
 
       - name: Cache apk-tools
         id: apkcache
@@ -113,31 +116,28 @@ jobs:
         run: |
           set -e
           v="${{ steps.ver.outputs.version }}"
-          ipk="build/luci-app-rrws_${v}_all.ipk"
-          apk="build/luci-app-rrws-${v}.apk"
+          ipk="build/luci-app-warp-masque_${v}_all.ipk"
+          apk="build/luci-app-warp-masque-${v}.apk"
           test -s "$ipk"
           test -s "$apk"
-          # The .ipk must carry the engine and the renamed LuCI files.
           mkdir -p /tmp/ipk && tar -xzf "$ipk" -C /tmp/ipk
           tar -tzf /tmp/ipk/data.tar.gz | sort > /tmp/ipk/files
-          # Same names as the original package, so it installs as an upgrade.
-          for f in ./usr/bin/rrws ./usr/bin/rrws-register.sh \
-                   ./usr/share/rpcd/ucode/luci.rrws \
-                   ./usr/share/rpcd/acl.d/luci-app-rrws.json \
-                   ./usr/share/luci/menu.d/rrws.json \
-                   ./www/luci-static/resources/view/rrws/scan.js \
-                   ./usr/share/licenses/luci-app-rrws/NOTICE; do
+          for f in ./usr/bin/warp-masque ./usr/bin/warp-masque-register.sh \
+                   ./usr/share/rpcd/ucode/luci.warpmasque \
+                   ./usr/share/rpcd/acl.d/luci-app-warp-masque.json \
+                   ./usr/share/luci/menu.d/warp-masque.json \
+                   ./www/luci-static/resources/view/warp-masque/main.js \
+                   ./lib/netifd/proto/masque.sh ./lib/netifd/warp-masque-up \
+                   ./usr/share/licenses/luci-app-warp-masque/NOTICE; do
             grep -qxF "$f" /tmp/ipk/files || { echo "missing in ipk: $f"; exit 1; }
           done
-          # The MASQUE additions.
-          for f in ./lib/netifd/proto/masque.sh ./lib/netifd/rrws-masque-up; do
-            grep -qxF "$f" /tmp/ipk/files || { echo "missing in ipk: $f"; exit 1; }
-          done
-          # The .apk must be readable by apk-tools 3 the way OpenWrt reads it.
+          # Not one file of RR WARP Scanner (luci-app-rrws): the two packages
+          # must install side by side.
+          if grep -E 'rrws' /tmp/ipk/files; then echo "rrws files in the package"; exit 1; fi
           "$HOME/apk-tools/bin/apk" adbdump "$apk" | head -20
-          "$HOME/apk-tools/bin/apk" adbdump "$apk" | grep -q 'name: luci-app-rrws'
-          tar -xzf /tmp/ipk/data.tar.gz -C /tmp/ipk ./usr/bin/rrws
-          file /tmp/ipk/usr/bin/rrws
+          "$HOME/apk-tools/bin/apk" adbdump "$apk" | grep -q 'name: luci-app-warp-masque'
+          tar -xzf /tmp/ipk/data.tar.gz -C /tmp/ipk ./usr/bin/warp-masque
+          file /tmp/ipk/usr/bin/warp-masque
 
       - uses: actions/upload-artifact@v4
         with:
@@ -180,12 +180,29 @@ jobs:
           docker pull "$ref"
           echo "ref=$ref" >> "$GITHUB_OUTPUT"
 
+      # Routerich's own RR WARP Scanner, from the feed the routers use, so the
+      # test proves the two packages live side by side. 24.10 only: that is
+      # what the feed serves for mediatek/filogic.
+      - name: Fetch luci-app-rrws from the Routerich feed
+        if: startsWith(matrix.openwrt, '24.10')
+        continue-on-error: true
+        run: |
+          set -e
+          mkdir -p rr
+          feed=https://packages.routerich.ru/24.10/mediatek/filogic/routerich
+          curl -fsSL "$feed/Packages.gz" | gunzip > rr/Packages || curl -fsSL "$feed/Packages" > rr/Packages
+          f=$(awk '/^Package: luci-app-rrws$/{p=1} p&&/^Filename:/{print $2; exit}' rr/Packages)
+          echo "luci-app-rrws: $f"
+          [ -n "$f" ] && curl -fsSL -o "rr/$f" "$feed/$f"
+          ls -la rr
+
       - name: OpenWrt ${{ matrix.openwrt }} - install, register, scan, interface
         run: |
+          mkdir -p rr
           docker run --rm --privileged --device /dev/net/tun \
-            -v "$PWD/packages:/pkgs:ro" -v "$PWD/tools/ci:/ci:ro" \
+            -v "$PWD/packages:/pkgs:ro" -v "$PWD/tools/ci:/ci:ro" -v "$PWD/rr:/rr:ro" \
             "${{ steps.image.outputs.ref }}" \
-            /bin/sh /ci/router-test.sh /pkgs
+            /bin/sh /ci/router-test.sh /pkgs /rr
 
   test-release:
     needs: [ build, router-test ]
@@ -204,12 +221,13 @@ jobs:
         with:
           tag_name: test-${{ github.run_number }}
           target_commitish: ${{ github.sha }}
-          name: luci-app-rrws ${{ needs.build.outputs.version }} test build ${{ github.run_number }} (${{ github.ref_name }})
+          name: luci-app-warp-masque ${{ needs.build.outputs.version }} test build ${{ github.run_number }} (${{ github.ref_name }})
           body: |
             Test build from branch `${{ github.ref_name }}`, commit ${{ github.sha }}.
             Routerich routers (aarch64_cortex-a53).
-            OpenWrt 24.10: `.ipk`. Install with `opkg install ./luci-app-rrws_*.ipk`.
-            OpenWrt 25.12: `.apk`. Install with `apk add --allow-untrusted ./luci-app-rrws-*.apk`.
+            OpenWrt 24.10: `.ipk`. Install with `opkg install ./luci-app-warp-masque_*.ipk`.
+            OpenWrt 25.12: `.apk`. Install with `apk add --allow-untrusted ./luci-app-warp-masque-*.apk`.
+            Installs next to RR WARP Scanner (luci-app-rrws) and does not touch it.
           files: ./packages/*
           prerelease: true
           make_latest: false

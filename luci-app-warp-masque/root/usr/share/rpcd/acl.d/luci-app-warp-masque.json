@@ -1,0 +1,35 @@
+{
+	"luci-app-warp-masque": {
+		"description": "Grant access to WARP MASQUE",
+		"read": {
+			"ubus": {
+				"luci.warpmasque": [
+					"accountStatus",
+					"registerLog",
+					"confBase",
+					"version",
+					"getSettings",
+					"scanStatus",
+					"scanResult",
+					"scanLog",
+					"ifaceStatus"
+				]
+			}
+		},
+		"write": {
+			"ubus": {
+				"luci.warpmasque": [
+					"register",
+					"renewAccount",
+					"deleteAccount",
+					"saveOpts",
+					"scanStart",
+					"scanStop",
+					"scanResultClear",
+					"ifaceApply",
+					"ifaceDown"
+				]
+			}
+		}
+	}
+}

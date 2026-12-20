@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
-# Build luci-app-rrws.ipk (OpenWrt 24.10 / opkg) and/or .apk (25.12 / apk-tools).
+# Build luci-app-warp-masque.ipk (OpenWrt 24.10 / opkg) and/or .apk (25.12 / apk-tools).
+# Based on RR WARP Scanner's build.sh; the engine is the same Go code (engine/).
 #
 # Unlike the previous shell-only package, this one carries a compiled Go binary,
 # so the build has three stages:
@@ -14,11 +15,11 @@
 set -euo pipefail
 
 ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-SRC="$ROOT_DIR/luci-app-rrws"
+SRC="$ROOT_DIR/luci-app-warp-masque"
 ENGINE="$ROOT_DIR/engine"
 STATE="$ROOT_DIR/version.txt"
-PKG_NAME="luci-app-rrws"
-GO_BIN="rrws"
+PKG_NAME="luci-app-warp-masque"
+GO_BIN="warp-masque"
 # OpenWrt target: RouteRich is mediatek/filogic, aarch64_cortex-a53.
 GOARCH_TARGET="arm64"
 
@@ -44,7 +45,7 @@ next_version() {
 
 # Argument handling: the format may be given on its own (./build.sh ipk) or with
 # a version (./build.sh 0.3.1-r3 ipk). Treating a lone "ipk" as the version
-# produced "luci-app-rrws_ipk_all.ipk", so the format is detected first.
+# produced "luci-app-warp-masque_ipk_all.ipk", so the format is detected first.
 if [ -n "${1:-}" ]; then
 	case "$1" in
 		ipk|apk|both) FMT="$1"; VERSION="" ;;
@@ -169,7 +170,7 @@ mkdir -p "$WORK/pkg/usr/bin"
 # sed: an ELF carries arbitrary 0x0D bytes, sed deletes each of them, and the
 # result is a file 279 bytes short that traps with SIGILL on the router while
 # still looking like a valid, correctly sized build. That cost an afternoon.
-find "$WORK/pkg" -type f \( -name '*.sh' -o -name '*.ucode' -o -name '*.js' -o -name '*.json' -o -name 'rrws-masque-up' \) \
+find "$WORK/pkg" -type f \( -name '*.sh' -o -name '*.ucode' -o -name '*.js' -o -name '*.json' -o -name 'warp-masque-up' -o -name 'luci.warpmasque' \) \
 	-exec sed -i 's/\r$//' {} \+ 2>/dev/null || true
 
 install -m 755 "$BIN_PATH" "$WORK/pkg/usr/bin/$GO_BIN"
@@ -177,12 +178,11 @@ install -m 755 "$BIN_PATH" "$WORK/pkg/usr/bin/$GO_BIN"
 find "$WORK/pkg" -type d -exec chmod 755 {} +
 find "$WORK/pkg" -type f -exec chmod 644 {} +
 # rpcd silently ignores a world-writable ucode file, so these are explicit:
-[ -f "$WORK/pkg/usr/share/rpcd/ucode/luci.rrws" ] && chmod 644 "$WORK/pkg/usr/share/rpcd/ucode/luci.rrws"
+[ -f "$WORK/pkg/usr/share/rpcd/ucode/luci.warpmasque" ] && chmod 644 "$WORK/pkg/usr/share/rpcd/ucode/luci.warpmasque"
 [ -f "$WORK/pkg/usr/bin/$GO_BIN" ] && chmod 755 "$WORK/pkg/usr/bin/$GO_BIN"
 find "$WORK/pkg/usr/bin" -name '*.sh' -exec chmod 755 {} + 2>/dev/null || true
 # MASQUE fork: netifd runs the protocol handler and the engine runs the up hook.
-chmod 755 "$WORK/pkg/lib/netifd/proto/masque.sh" "$WORK/pkg/lib/netifd/rrws-masque-up"
-[ -f "$WORK/pkg/etc/uci-defaults/99_rrws" ] && chmod 755 "$WORK/pkg/etc/uci-defaults/99_rrws"
+chmod 755 "$WORK/pkg/lib/netifd/proto/masque.sh" "$WORK/pkg/lib/netifd/warp-masque-up"
 
 # every installable path relative to the package root, for Installed-Size
 INSTALLED_KB=$(( $(du -sk "$WORK/pkg" | cut -f1) ))
@@ -192,9 +192,9 @@ INSTALLED_SIZE=$(( INSTALLED_KB * 1024 ))
 # awg tools the old package pulled in are gone. curl/jq are gone too - the JSON
 # path replaced them.
 # MASQUE fork: kmod-tun for the MASQUE interface (the engine creates a TUN device).
-DEPENDS="libc, ca-certificates, luci-base, rpcd-mod-ucode, kmod-tun"
+DEPENDS="libc, ca-bundle, luci-base, rpcd-mod-ucode, kmod-tun"
 
-DESC="RR WARP Scanner (luci-app-rrws). Scans Cloudflare WARP endpoints (AmneziaWG, WireGuard and MASQUE) from the router, ranks them by latency and real Telegram reachability, and brings the best MASQUE endpoint up as a router interface (proto masque). LuCI page under Services -> RR WARP Scanner."
+DESC="WARP MASQUE (luci-app-warp-masque). Registers a Cloudflare WARP account with a MASQUE device, scans MASQUE endpoints over HTTP/3 and HTTP/2 and brings one up as the router interface masque (proto masque). Installs next to RR WARP Scanner. LuCI page under Services -> WARP MASQUE."
 
 # ---------------------------------------------------------------- 3. ipk -----
 build_ipk() {
@@ -229,14 +229,18 @@ rm -rf /tmp/luci-modulecache 2>/dev/null
 # first scan - which looks exactly like "the package does nothing".
 ARCH_LOCAL=$(sed -n "s/^DISTRIB_ARCH='\(.*\)'/\1/p" /etc/openwrt_release 2>/dev/null)
 ENGINE_WORKS=no
-if [ -x /usr/bin/rrws ]; then
-	/usr/bin/rrws version >/dev/null 2>&1 && ENGINE_WORKS=yes
+if [ -x /usr/bin/warp-masque ]; then
+	/usr/bin/warp-masque version >/dev/null 2>&1 && ENGINE_WORKS=yes
 fi
-logger -t rrws "installed: router arch ${ARCH_LOCAL:-unknown}, engine runs: $ENGINE_WORKS"
+logger -t warp-masque "installed: router arch ${ARCH_LOCAL:-unknown}, engine runs: $ENGINE_WORKS"
 if [ "$ENGINE_WORKS" != yes ]; then
-	logger -t rrws "WARNING: engine does not run on this architecture; package built for aarch64_cortex-a53"
-	logger -t rrws "  check manually: /usr/bin/rrws version"
-	logger -t rrws "  free on /overlay: $(df -h /overlay 2>/dev/null | tail -1)"
+	logger -t warp-masque "WARNING: engine does not run on this architecture; package built for aarch64_cortex-a53"
+	logger -t warp-masque "  check manually: /usr/bin/warp-masque version"
+	logger -t warp-masque "  free on /overlay: $(df -h /overlay 2>/dev/null | tail -1)"
+fi
+# Bring the interface back if this was an upgrade: the old prerm took it down.
+if [ "$(uci -q get network.masque.proto)" = masque ] && [ "$(uci -q get network.masque.auto)" != 0 ]; then
+	( sleep 2; ifup masque ) </dev/null >/dev/null 2>&1 &
 fi
 exit 0
 EOF
@@ -247,11 +251,13 @@ EOF
 [ -n "$IPKG_INSTROOT" ] && exit 0
 # Leave no scan process behind: a running engine holds a tunnel open and keeps
 # the binary busy, which makes the file busy on removal.
-if [ -x /usr/bin/rrws ]; then
-	[ -f /tmp/rrws/pid ] && kill -TERM "$(cat /tmp/rrws/pid 2>/dev/null)" 2>/dev/null
-	killall rrws 2>/dev/null
-fi
-rm -f /tmp/rrws/pid /tmp/rrws/progress
+# Only this package's processes: RR WARP Scanner's engine is /usr/bin/rrws and
+# stays untouched. The interface goes down first, so netifd does not restart a
+# tunnel whose binary is about to change or disappear.
+ifdown masque 2>/dev/null
+[ -f /tmp/warp-masque-state/pid ] && kill -TERM "$(cat /tmp/warp-masque-state/pid 2>/dev/null)" 2>/dev/null
+killall warp-masque 2>/dev/null
+rm -f /tmp/warp-masque-state/pid /tmp/warp-masque-state/progress
 exit 0
 EOF
 	chmod 755 "$WORK/prerm"
@@ -278,12 +284,18 @@ build_apk() {
 [ -x /etc/init.d/rpcd ] && /etc/init.d/rpcd reload 2>/dev/null
 rm -f /tmp/luci-indexcache* 2>/dev/null
 rm -rf /tmp/luci-modulecache 2>/dev/null
+# Bring the interface back if this was an upgrade: the old prerm took it down.
+if [ "$(uci -q get network.masque.proto)" = masque ] && [ "$(uci -q get network.masque.auto)" != 0 ]; then
+	( sleep 2; ifup masque ) </dev/null >/dev/null 2>&1 &
+fi
 exit 0
 EOF
 	cat > "$SCRIPTS/pre-deinstall" <<'EOF'
 #!/bin/sh
-killall rrws 2>/dev/null
-rm -f /tmp/rrws/pid /tmp/rrws/progress
+ifdown masque 2>/dev/null
+[ -f /tmp/warp-masque-state/pid ] && kill -TERM "$(cat /tmp/warp-masque-state/pid 2>/dev/null)" 2>/dev/null
+killall warp-masque 2>/dev/null
+rm -f /tmp/warp-masque-state/pid /tmp/warp-masque-state/progress
 exit 0
 EOF
 	chmod 755 "$SCRIPTS/post-install" "$SCRIPTS/pre-deinstall"
@@ -297,7 +309,7 @@ EOF
 		--info "origin:${PKG_NAME}" \
 		--info "build-time:$(date +%s)" \
 		--info "depends:libc" \
-		--info "depends:ca-certificates" \
+		--info "depends:ca-bundle" \
 		--info "depends:luci-base" \
 		--info "depends:rpcd-mod-ucode" \
 		--info "depends:kmod-tun" \

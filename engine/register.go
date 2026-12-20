@@ -212,9 +212,15 @@ func mintAccount(ctx context.Context, client *http.Client, existing account) (ac
 		return account{}, err
 	}
 	a.Masque = mintMasque(ctx, client, existing.Masque)
-	a.Outer = mintOuter(ctx, client, existing.Outer)
+	// MASQUE fork: -no-outer skips the second WireGuard device, which only the
+	// nested scan uses - one registration fewer against Cloudflare's rate limit.
+	if !skipOuter {
+		a.Outer = mintOuter(ctx, client, existing.Outer)
+	}
 	return a, nil
 }
+
+var skipOuter = false
 
 func mintOuter(ctx context.Context, client *http.Client, existing *account) *account {
 	var prev account

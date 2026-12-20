@@ -1,38 +1,39 @@
-RR WARP Scanner (luci-app-rrws) with WARP MASQUE support
+WARP MASQUE for OpenWrt (luci-app-warp-masque)
 https://github.com/the-martin-sash/RR-WARP-Masque-Scanner
 
-This is a modified version of RR WARP Scanner (luci-app-rrws)
+This work is derived from RR WARP Scanner (luci-app-rrws)
 https://github.com/dedikar/RR-WARP-Scanner
-Copyright (c) 2026 RRWS contributors, licensed under the Apache License 2.0.
-The modifications start from upstream commit 519c1cc (version 0.3.1-r65).
-The package keeps its name, paths and menu entry, and installs over the
-original as an upgrade.
+Copyright (c) 2026 RRWS contributors, licensed under the Apache License 2.0,
+starting from upstream commit 519c1cc (tag v0.3.1-r69).
 
-The scanning engine under engine/ is based on warpscout
+The engine under engine/ is based on warpscout
 (https://github.com/vernette/warpscout) and warpscout-tg
 (https://github.com/niklzz/warpscout-tg), Copyright (c) 2026 Nikita S.,
-MIT License (engine/LICENSE).
+MIT License (engine/LICENSE). The MASQUE client code comes from usque
+(https://github.com/Diniboy1123/usque), MIT License.
 
-Changes made in this version (Apache-2.0, section 4b). Code comments that
-start with "MASQUE fork:" mark them.
+Changes made (Apache-2.0, section 4b). Code comments that start with
+"MASQUE fork:" mark the changes in the engine.
 
-- engine: MASQUE scans also cover 162.159.199.1 and 162.159.199.2, and use
-  the classic P-256 key exchange by default (-masque-pq brings back the
-  post-quantum one); the JSON report names the protocol of the run.
+- A separate package, luci-app-warp-masque, that installs next to RR WARP
+  Scanner and shares none of its files: engine /usr/bin/warp-masque, account
+  /etc/warp-masque.json, rpcd object luci.warpmasque, its own LuCI page under
+  Services -> WARP MASQUE. The luci-app-rrws LuCI package is no longer built.
+- engine: MASQUE scans also cover 162.159.199.1 and 162.159.199.2 and use the
+  classic P-256 key exchange by default (-masque-pq brings back the
+  post-quantum one); the JSON report names the protocol of the run;
+  registration can skip the outer device (-no-outer); no update check against
+  the warpscout releases.
 - engine: new "tunnel" command - one WARP MASQUE connection behind a kernel
   TUN device, with reconnects, endpoint rotation and a fall back from the
   post-quantum key exchange to P-256 when the former does not connect.
 - netifd protocol handler "masque" (/lib/netifd/proto/masque.sh) and its up
-  hook (/lib/netifd/rrws-masque-up), so the tunnel is a router interface.
-- LuCI: MASQUE (HTTP/3 and HTTP/2) in the scanner with SNI and key exchange
-  options, usque config.json export for MASQUE results, and a WARP MASQUE
-  interface panel that creates the "warp" interface and its firewall zone
-  from a result, with an IPv6 option.
-- rpcd backend: masqueApply, masqueStatus and masqueDown methods; MASQUE scans
-  skip the flags the engine refuses for them; the version is read from the
-  engine when there is no opkg control file (OpenWrt 25.12).
-- Registration ladder: the opera-proxy stage installs with apk on OpenWrt
-  25.12 and refreshes the package lists first.
-- The package depends on kmod-tun.
+  hook (/lib/netifd/warp-masque-up): the tunnel as the router interface
+  "masque" with a firewall zone of its own.
+- Registration ladder (from RR WARP Scanner): paths of this package, the
+  account must carry its MASQUE device, the opera-proxy stage installs with
+  apk on OpenWrt 25.12 and refreshes the package lists first.
+- The package depends on kmod-tun and ca-bundle.
 - CI (GitHub Actions) builds the .ipk and the .apk, tests them on OpenWrt
-  24.10 and 25.12 and publishes test builds.
+  24.10 (next to Routerich's luci-app-rrws) and 25.12, and publishes test
+  builds.

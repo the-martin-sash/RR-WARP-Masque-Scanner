@@ -1,4 +1,4 @@
-# luci-app-rrws (RR WARP Scanner)
+# luci-app-warp-masque (WARP MASQUE), derived from luci-app-rrws (RR WARP Scanner)
 
 Copyright (c) 2026 RRWS contributors
 Copyright (c) 2026 the-martin-sash (MASQUE support, see NOTICE)
