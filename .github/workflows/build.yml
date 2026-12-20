@@ -1,0 +1,165 @@
+# Build luci-app-rrwms for OpenWrt 24.10 (.ipk) and 25.12 (.apk).
+#
+# Every push to a branch runs the engine tests and builds both packages. A push
+# to main or masque, or a manual run, also publishes them as a test pre-release
+# (test-N) on the Releases page.
+name: build
+
+on:
+  push:
+    branches: [ main, masque, 'rrwms/**' ]
+    tags: [ 'v*' ]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+env:
+  # apk-tools exactly as OpenWrt 25.12 builds it (package/system/apk/Makefile).
+  APK_TOOLS_COMMIT: b5a31c0d865342ad80be10d68f1bb3d3ad9b0866
+  APK_TOOLS_VERSION: 3.0.5
+
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    outputs:
+      version: ${{ steps.ver.outputs.version }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: engine/go.mod
+          cache-dependency-path: engine/go.sum
+
+      - name: Version
+        id: ver
+        run: |
+          v=$(tr -d ' \r\n' < version.txt)
+          echo "version=$v" >> "$GITHUB_OUTPUT"
+          echo "package version: $v"
+
+      - name: Engine tests
+        working-directory: engine
+        run: |
+          go vet ./...
+          go test ./...
+
+      - name: Host tools (UPX, meson for apk-tools)
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq upx-ucl meson ninja-build pkg-config \
+            libssl-dev zlib1g-dev file
+
+      - name: Cache apk-tools
+        id: apkcache
+        uses: actions/cache@v4
+        with:
+          path: ~/apk-tools/bin
+          key: apk-tools-${{ env.APK_TOOLS_COMMIT }}-ubuntu-24.04
+
+      - name: Build apk-tools ${{ env.APK_TOOLS_VERSION }}
+        if: steps.apkcache.outputs.cache-hit != 'true'
+        run: |
+          # GitHub mirror of gitlab.alpinelinux.org/alpine/apk-tools.
+          git clone -q https://github.com/alpinelinux/apk-tools.git /tmp/apk-src
+          cd /tmp/apk-src
+          git checkout -q "$APK_TOOLS_COMMIT"
+          VERSION="$APK_TOOLS_VERSION" meson setup build \
+            -Ddocs=disabled -Dhelp=disabled -Dlua=disabled -Dzstd=disabled \
+            -Dpython=disabled -Dtests=disabled -Ddefault_library=static \
+            -Durl_backend=wget -Dcrypto_backend=openssl
+          ninja -C build
+          mkdir -p ~/apk-tools/bin
+          cp build/src/apk ~/apk-tools/bin/apk
+          ~/apk-tools/bin/apk --version
+
+      - name: Build packages
+        run: |
+          export APK_BIN="$HOME/apk-tools/bin/apk"
+          "$APK_BIN" --version
+          ./build.sh "${{ steps.ver.outputs.version }}" both
+          ls -la build/
+
+      - name: Check packages
+        run: |
+          set -e
+          v="${{ steps.ver.outputs.version }}"
+          ipk="build/luci-app-rrwms_${v}_all.ipk"
+          apk="build/luci-app-rrwms-${v}.apk"
+          test -s "$ipk"
+          test -s "$apk"
+          # The .ipk must carry the engine and the renamed LuCI files.
+          mkdir -p /tmp/ipk && tar -xzf "$ipk" -C /tmp/ipk
+          tar -tzf /tmp/ipk/data.tar.gz | sort > /tmp/ipk/files
+          for f in ./usr/bin/rrwms ./usr/bin/rrwms-register.sh \
+                   ./usr/share/rpcd/ucode/luci.rrwms \
+                   ./usr/share/rpcd/acl.d/luci-app-rrwms.json \
+                   ./usr/share/luci/menu.d/rrwms.json \
+                   ./www/luci-static/resources/view/rrwms/scan.js \
+                   ./usr/share/licenses/luci-app-rrwms/NOTICE; do
+            grep -qxF "$f" /tmp/ipk/files || { echo "missing in ipk: $f"; exit 1; }
+          done
+          if grep -q 'rrws\b\|/rrws/' /tmp/ipk/files; then
+            echo "old rrws paths left in the package"; exit 1
+          fi
+          # The .apk must be readable by apk-tools 3 the way OpenWrt reads it.
+          "$HOME/apk-tools/bin/apk" adbdump "$apk" | head -20
+          "$HOME/apk-tools/bin/apk" adbdump "$apk" | grep -q 'name: luci-app-rrwms'
+          tar -xzf /tmp/ipk/data.tar.gz -C /tmp/ipk ./usr/bin/rrwms
+          file /tmp/ipk/usr/bin/rrwms
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: packages
+          path: |
+            build/*.ipk
+            build/*.apk
+
+  test-release:
+    needs: build
+    if: github.event_name == 'workflow_dispatch' || (github.event_name == 'push' && (github.ref == 'refs/heads/main' || github.ref == 'refs/heads/masque'))
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: packages
+          path: ./packages
+
+      - name: Publish test build
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: test-${{ github.run_number }}
+          target_commitish: ${{ github.sha }}
+          name: luci-app-rrwms ${{ needs.build.outputs.version }} test build ${{ github.run_number }} (${{ github.ref_name }})
+          body: |
+            Test build from branch `${{ github.ref_name }}`, commit ${{ github.sha }}.
+            Routerich routers (aarch64_cortex-a53).
+            OpenWrt 24.10: `.ipk`. Install with `opkg install ./luci-app-rrwms_*.ipk`.
+            OpenWrt 25.12: `.apk`. Install with `apk add --allow-untrusted ./luci-app-rrwms-*.apk`.
+          files: ./packages/*
+          prerelease: true
+          make_latest: false
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+
+  release:
+    needs: build
+    if: startsWith(github.ref, 'refs/tags/v')
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: packages
+          path: ./packages
+      - uses: softprops/action-gh-release@v2
+        with:
+          files: ./packages/*
+          generate_release_notes: true
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
