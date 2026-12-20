@@ -46,11 +46,38 @@ jobs:
           go vet ./...
           go test ./...
 
-      - name: Host tools (UPX, meson for apk-tools)
+      - name: Host tools (UPX, meson for apk-tools, ucode)
         run: |
           sudo apt-get update -qq
           sudo apt-get install -y -qq upx-ucl meson ninja-build pkg-config \
-            libssl-dev zlib1g-dev file
+            libssl-dev zlib1g-dev file cmake libjson-c-dev
+
+      - name: Syntax of the LuCI page, the rpcd backend and the shell scripts
+        run: |
+          set -e
+          # The page: every view module must parse.
+          for f in luci-app-rrwms/htdocs/luci-static/resources/view/rrwms/*.js; do
+            node -e "new Function(require('fs').readFileSync('$f','utf8').replace(/^'(use strict|require [^']*)';\$/mg,''))" \
+              || { echo "JS syntax error in $f"; exit 1; }
+          done
+          # The backend: compile it with ucode, the interpreter rpcd runs it on.
+          git clone -q --depth 1 https://github.com/jow-/ucode.git /tmp/ucode
+          cmake -S /tmp/ucode -B /tmp/ucode/build -DCMAKE_BUILD_TYPE=Release \
+            -DUBUS_SUPPORT=OFF -DUCI_SUPPORT=OFF -DULOOP_SUPPORT=OFF -DRTNL_SUPPORT=OFF \
+            -DNL80211_SUPPORT=OFF -DDEBUG_SUPPORT=OFF -DLOG_SUPPORT=OFF -DDIGEST_SUPPORT=OFF \
+            -DSOCKET_SUPPORT=OFF -DZLIB_SUPPORT=OFF -DIO_SUPPORT=OFF >/dev/null
+          cmake --build /tmp/ucode/build -j"$(nproc)" >/dev/null
+          /tmp/ucode/build/ucode -c -o /tmp/luci.rrwms.uc \
+            luci-app-rrwms/root/usr/share/rpcd/ucode/luci.rrwms
+          echo "ucode: backend compiles"
+          # Shell scripts that run on the router.
+          for f in luci-app-rrwms/root/usr/bin/rrwms-register.sh \
+                   luci-app-rrwms/root/lib/netifd/proto/masque.sh \
+                   luci-app-rrwms/root/lib/netifd/rrwms-masque-up; do
+            sh -n "$f"
+          done
+          shellcheck -s sh -S error luci-app-rrwms/root/lib/netifd/proto/masque.sh \
+            luci-app-rrwms/root/lib/netifd/rrwms-masque-up
 
       - name: Cache apk-tools
         id: apkcache
@@ -79,7 +106,7 @@ jobs:
         run: |
           export APK_BIN="$HOME/apk-tools/bin/apk"
           "$APK_BIN" --version
-          ./build.sh "${{ steps.ver.outputs.version }}" both
+          bash ./build.sh "${{ steps.ver.outputs.version }}" both
           ls -la build/
 
       - name: Check packages

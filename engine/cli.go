@@ -110,6 +110,19 @@ var commands = []command{
 		run:    runSocksCmd,
 	},
 	{
+		name:  "tunnel",
+		brief: "keep a WARP MASQUE connection up behind a TUN device (rrwms)",
+		intro: []string{
+			"Creates a kernel TUN device and keeps one MASQUE connection behind it,",
+			"reconnecting when it drops and moving to the next endpoint when a dial",
+			"fails. Needs root and kmod-tun. On OpenWrt netifd runs it for an",
+			"interface with proto masque; the -hook program reports the interface up.",
+		},
+		groups: []flagGroup{tunnelGroup},
+		setup:  setupTunnelFlags,
+		run:    runTunnelCmd,
+	},
+	{
 		name:  "version",
 		brief: "print the warpscout version",
 		intro: []string{"Prints the version alone, so a script can compare it as is."},
@@ -180,7 +193,9 @@ func main() {
 	defer cancel()
 
 	// "version" must stay a bare string: install.sh compares its whole output.
-	if cmd.name != "version" {
+	// rrwms: "tunnel" is a daemon netifd restarts on every reconnect of the
+	// interface; it has no reason to ask GitHub about updates.
+	if cmd.name != "version" && cmd.name != "tunnel" {
 		noticeUpdate(ctx)
 	}
 

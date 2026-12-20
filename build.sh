@@ -169,7 +169,7 @@ mkdir -p "$WORK/pkg/usr/bin"
 # sed: an ELF carries arbitrary 0x0D bytes, sed deletes each of them, and the
 # result is a file 279 bytes short that traps with SIGILL on the router while
 # still looking like a valid, correctly sized build. That cost an afternoon.
-find "$WORK/pkg" -type f \( -name '*.sh' -o -name '*.ucode' -o -name '*.js' -o -name '*.json' \) \
+find "$WORK/pkg" -type f \( -name '*.sh' -o -name '*.ucode' -o -name '*.js' -o -name '*.json' -o -name 'rrwms-masque-up' \) \
 	-exec sed -i 's/\r$//' {} \+ 2>/dev/null || true
 
 install -m 755 "$BIN_PATH" "$WORK/pkg/usr/bin/$GO_BIN"
@@ -180,6 +180,8 @@ find "$WORK/pkg" -type f -exec chmod 644 {} +
 [ -f "$WORK/pkg/usr/share/rpcd/ucode/luci.rrwms" ] && chmod 644 "$WORK/pkg/usr/share/rpcd/ucode/luci.rrwms"
 [ -f "$WORK/pkg/usr/bin/$GO_BIN" ] && chmod 755 "$WORK/pkg/usr/bin/$GO_BIN"
 find "$WORK/pkg/usr/bin" -name '*.sh' -exec chmod 755 {} + 2>/dev/null || true
+# rrwms: netifd runs the protocol handler and the engine runs the up hook.
+chmod 755 "$WORK/pkg/lib/netifd/proto/masque.sh" "$WORK/pkg/lib/netifd/rrwms-masque-up"
 [ -f "$WORK/pkg/etc/uci-defaults/99_rrwms" ] && chmod 755 "$WORK/pkg/etc/uci-defaults/99_rrwms"
 
 # every installable path relative to the package root, for Installed-Size
@@ -189,9 +191,10 @@ INSTALLED_SIZE=$(( INSTALLED_KB * 1024 ))
 # The engine is userspace-only (gVisor netstack), so the kernel module and the
 # awg tools the old package pulled in are gone. curl/jq are gone too - the JSON
 # path replaced them.
-DEPENDS="libc, ca-certificates, luci-base, rpcd-mod-ucode"
+# rrwms: kmod-tun for the MASQUE interface (the engine creates a TUN device).
+DEPENDS="libc, ca-certificates, luci-base, rpcd-mod-ucode, kmod-tun"
 
-DESC="RR WARP Masque Scanner (luci-app-rrwms). Scans Cloudflare WARP endpoints from the router using a userspace AmneziaWG engine, ranks them by latency and real Telegram reachability, and imports the best into a WARP interface. LuCI page under Services -> RR WARP Masque Scanner."
+DESC="RR WARP Masque Scanner (luci-app-rrwms). Scans Cloudflare WARP endpoints (AmneziaWG, WireGuard and MASQUE) from the router, ranks them by latency and real Telegram reachability, and brings the best MASQUE endpoint up as a router interface (proto masque). LuCI page under Services -> RR WARP Masque Scanner."
 
 # ---------------------------------------------------------------- 3. ipk -----
 build_ipk() {
@@ -297,6 +300,7 @@ EOF
 		--info "depends:ca-certificates" \
 		--info "depends:luci-base" \
 		--info "depends:rpcd-mod-ucode" \
+		--info "depends:kmod-tun" \
 		--script "post-install:$SCRIPTS/post-install" \
 		--script "pre-deinstall:$SCRIPTS/pre-deinstall" \
 		--files "$WORK/pkg" \

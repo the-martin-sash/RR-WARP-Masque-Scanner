@@ -14,6 +14,15 @@ function renderResults(view, res) {
 	while (box.firstChild) box.removeChild(box.firstChild);
 
 	var list = (res && res.endpoints) || [];
+	// rrwms: a MASQUE run gets usque configs and the interface button instead
+	// of AmneziaWG .conf files.
+	var proto = (res && res.proto) || '';
+	var isMasque = proto === 'masque' || proto === 'masque-h2';
+	var isH2 = proto === 'masque-h2';
+	var confOf = function(ep) {
+		return isMasque ? fmt.makeMasqueConf(ep, isH2) : fmt.makeConf(ep);
+	};
+	var confName = isMasque ? 'config.json' : '.conf';
 	var head = E('div', { style: 'display:flex;justify-content:space-between;align-items:center;margin:10px 0;gap:8px' });
 	var title = 'Найдено: ' + (res && res.working || 0) +
 		(res && res.tg_working ? ' (с Telegram: ' + res.tg_working + ')' : '') + '.';
@@ -59,17 +68,26 @@ function renderResults(view, res) {
 		// space-between, so bare children would spread across the whole row.
 		var actions = E('div', { style: 'display:flex;align-items:center;gap:8px' });
 		var dlBtn = E('button', { 'class': 'btn cbi-button' }, 'Скачать всё .txt');
+		if (isMasque) {
+			// The best row first; the interface takes it, or another one from
+			// its own card.
+			var bestIfBtn = E('button', { 'class': 'btn cbi-button cbi-button-apply' }, 'Интерфейс warp с лучшим');
+			bestIfBtn.addEventListener('click', function() {
+				if (list.length) view.applyMasque(list[0].endpoint, isH2);
+			});
+			actions.appendChild(bestIfBtn);
+		}
 		dlBtn.addEventListener('click', function() {
 			// A blank line plus a numbered header between configs: glued
 			// back-to-back they read as one cut-off config in an editor.
 			// '#' comments are legal in wg-format files.
 			var txt = list.map(function(r, i) {
-				return '# ' + (i + 1) + ': ' + r.endpoint + '\n' + fmt.makeConf(r.endpoint);
+				return (isMasque ? '// ' : '# ') + (i + 1) + ': ' + r.endpoint + '\n' + confOf(r.endpoint);
 			}).join('\n\n');
 			var blob = new Blob([txt], { type: 'text/plain' });
 			var a = document.createElement('a');
 			a.href = URL.createObjectURL(blob);
-			a.download = 'rrwms-configs.txt';
+			a.download = isMasque ? 'rrwms-masque-configs.txt' : 'rrwms-configs.txt';
 			a.click();
 			setTimeout(function() { URL.revokeObjectURL(a.href); }, 2000);
 		});
@@ -380,17 +398,23 @@ function renderResults(view, res) {
 			row.appendChild(info);
 
 			var actions = E('div', { 'class': 'rrwms-card-actions', style: 'flex:0 0 auto' });
-			var cpBtn = E('button', { 'class': 'btn cbi-button cbi-button-action', style: 'font-size:12px' }, 'Скопировать .conf');
-			cpBtn.addEventListener('click', function() { fmt.copyText(fmt.makeConf(r.endpoint), cpBtn); });
+			if (isMasque) {
+				var ifBtn = E('button', { 'class': 'btn cbi-button cbi-button-apply', style: 'font-size:12px',
+					title: 'Создать или обновить интерфейс warp с этим эндпоинтом' }, 'В интерфейс warp');
+				ifBtn.addEventListener('click', function() { view.applyMasque(r.endpoint, isH2); });
+				actions.appendChild(ifBtn);
+			}
+			var cpBtn = E('button', { 'class': 'btn cbi-button cbi-button-action', style: 'font-size:12px' }, 'Скопировать ' + confName);
+			cpBtn.addEventListener('click', function() { fmt.copyText(confOf(r.endpoint), cpBtn); });
 			actions.appendChild(cpBtn);
 
 			// No margin-left here: the row is a flex container with a gap, so a
 			// per-button margin would double the spacing.
-			var showBtn = E('button', { 'class': 'btn cbi-button', style: 'font-size:12px' }, 'Показать .conf');
+			var showBtn = E('button', { 'class': 'btn cbi-button', style: 'font-size:12px' }, 'Показать ' + confName);
 			showBtn.addEventListener('click', function() {
-				ui.showModal('AmneziaWG .conf — ' + r.endpoint, [
+				ui.showModal((isMasque ? 'usque config.json — ' : 'AmneziaWG .conf — ') + r.endpoint, [
 					E('pre', { style: 'white-space:pre-wrap;word-break:break-all;max-height:420px;overflow:auto;font-size:12px' },
-						fmt.makeConf(r.endpoint)),
+						confOf(r.endpoint)),
 					E('div', { 'class': 'right' }, E('button', {
 						'class': 'btn', click: ui.hideModal
 					}, 'Закрыть'))

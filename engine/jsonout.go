@@ -34,6 +34,9 @@ type jsonEndpoint struct {
 }
 
 type jsonReport struct {
+	// Proto is the protocol the scan ran (wg, awg, masque, masque-h2): the page
+	// builds a different config for a MASQUE endpoint and offers the interface.
+	Proto     string         `json:"proto,omitempty"`
 	Working   int            `json:"working"`
 	Probed    int            `json:"probed"`
 	TGOK      int            `json:"tg_working"`
@@ -44,6 +47,7 @@ type jsonReport struct {
 
 func jsonFromPhase(ph phaseResult) jsonReport {
 	rep := jsonReport{
+		Proto:     ph.run.name,
 		Probed:    len(ph.results),
 		Endpoints: make([]jsonEndpoint, 0, len(ph.results)),
 	}

@@ -61,6 +61,36 @@ function makeConf(endpoint) {
 	return l.join('\n');
 }
 
+// rrwms: usque config.json for one MASQUE endpoint - the same fields the
+// engine's renderMasqueConf writes, so the file runs as is with
+// "usque socks -c config.json".
+function makeMasqueConf(endpoint, h2) {
+	var m = confData && confData.masque;
+	if (!m) return '';
+	var host = String(endpoint).replace(/:\d+$/, '').replace(/^\[|\]$/g, '');
+	var v6 = host.indexOf(':') >= 0;
+	var c = {
+		private_key: m.private_key || '',
+		endpoint_v4: '162.159.198.2',
+		endpoint_v6: '2606:4700:104::2',
+		endpoint_pub_key: m.endpoint_pub_key || '',
+		id: m.id || '',
+		access_token: m.access_token || '',
+		ipv4: m.ipv4 || '',
+		ipv6: m.ipv6 || ''
+	};
+	if (h2) {
+		if (v6) c.endpoint_h2_v6 = host; else c.endpoint_h2_v4 = host;
+	} else {
+		if (v6) c.endpoint_v6 = host; else c.endpoint_v4 = host;
+	}
+	return JSON.stringify(c, null, 2);
+}
+
+function hasMasque() {
+	return !!(confData && confData.masque);
+}
+
 // Telegram badge: "5/5" is a full pass, "3/5" a partial (some accounts cannot
 // connect - a DC an account lives on is not reachable), "blocked" none.
 function tgBadge(r) {
@@ -131,6 +161,8 @@ return baseclass.extend({
 	setConf: setConf,
 	copyText: copyText,
 	makeConf: makeConf,
+	makeMasqueConf: makeMasqueConf,
+	hasMasque: hasMasque,
 	tgBadge: tgBadge,
 	pingText: pingText,
 	pingColor: pingColor,

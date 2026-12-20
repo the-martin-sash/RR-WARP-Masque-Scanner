@@ -16,3 +16,17 @@ Changes made in this fork (Apache-2.0, section 4b):
 - The package, the engine binary, the rpcd object, the LuCI view, the menu
   entry and every file path are renamed from rrws to rrwms, so the fork can be
   installed next to the original package without conflicts.
+- engine: MASQUE scans also cover 162.159.199.1 and 162.159.199.2, and offer
+  the classic P-256 key exchange by default (-masque-pq brings back the
+  post-quantum one); the JSON report names the protocol of the run.
+- engine: new "tunnel" command - one WARP MASQUE connection behind a kernel
+  TUN device, with reconnects and endpoint rotation.
+- netifd protocol handler "masque" (/lib/netifd/proto/masque.sh) and its up
+  hook, so the tunnel is a router interface.
+- LuCI: MASQUE (HTTP/3 and HTTP/2) in the scanner, an SNI field, usque
+  config.json export for MASQUE results, and a WARP MASQUE interface panel
+  that creates the "warp" interface and its firewall zone from a result.
+- rpcd backend: masqueApply, masqueStatus and masqueDown methods; MASQUE scans
+  skip the flags the engine refuses for them.
+- The package depends on kmod-tun.
+- CI (GitHub Actions) builds the .ipk and the .apk and publishes test builds.

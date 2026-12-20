@@ -107,6 +107,12 @@ var callRenewAccount  = declare({ object: 'luci.rrwms', method: 'renewAccount', 
 var callDeleteAccount = declare({ object: 'luci.rrwms', method: 'deleteAccount', params: {}, reject: false });
 var callRegisterLog   = declare({ object: 'luci.rrwms', method: 'registerLog', params: {}, reject: false });
 var callApplyBest     = declare({ object: 'luci.rrwms', method: 'applyBest', params: { iface: 'iface', endpoint: 'endpoint' }, reject: false });
+// rrwms: the MASQUE interface.
+function callMasqueApply(opts) {
+	return ubusCall('luci.rrwms', 'masqueApply', opts);
+}
+var callMasqueStatus  = declare({ object: 'luci.rrwms', method: 'masqueStatus', params: {}, reject: false });
+var callMasqueDown    = declare({ object: 'luci.rrwms', method: 'masqueDown', params: {}, reject: false });
 
 return baseclass.extend({
 	declare: declare,
@@ -127,5 +133,8 @@ return baseclass.extend({
 	callRenewAccount: callRenewAccount,
 	callDeleteAccount: callDeleteAccount,
 	callRegisterLog: callRegisterLog,
-	callApplyBest: callApplyBest
+	callApplyBest: callApplyBest,
+	callMasqueApply: callMasqueApply,
+	callMasqueStatus: callMasqueStatus,
+	callMasqueDown: callMasqueDown
 });

@@ -37,6 +37,8 @@ type options struct {
 	freshAccount   bool
 	iface          string
 	accountPath    string
+	tunDev         string
+	hook           string
 	genI1          string
 	i1Host         string
 	target         string
@@ -117,6 +119,18 @@ var (
 	masqueGroup = flagGroup{"MASQUE", []flagSpec{
 		{"", "masque-sni", "HOST", "SNI to present to the MASQUE endpoint; a different name often gets through DPI"},
 		{"", "masque-attempts", "N", "how many times to re-check a failing MASQUE endpoint before calling it dead"},
+		{"", "masque-pq", "", "offer the post-quantum key exchange (X25519MLKEM768); off by default, P-256 fits in one packet"},
+	}}
+
+	tunnelGroup = flagGroup{"Tunnel", []flagSpec{
+		{"a", "account", "FILE", "WARP account file written by register"},
+		{"e", "endpoint", "ADDR[,ADDR...]", "MASQUE endpoints as ip:port, tried in order (default " + defaultTunEndpoint + ")"},
+		{"p", "proto", "masque|masque-h2", "transport: masque (HTTP/3 over QUIC) or masque-h2 (HTTP/2 over TCP)"},
+		{"", "dev", "NAME", "TUN device to create"},
+		{"", "mtu", "N", "MTU of the TUN device (default 1280)"},
+		{"", "hook", "FILE", "program run once after the first connection (netifd uses it to report the interface)"},
+		{"", "masque-sni", "HOST", "SNI to present to the MASQUE endpoint"},
+		{"", "masque-pq", "", "offer the post-quantum key exchange; off by default"},
 	}}
 
 	protoGroup = flagGroup{"Protocol", []flagSpec{
@@ -169,6 +183,7 @@ var (
 		{"jt", "tunnel-jobs", "N", "tunnel workers per round"},
 		{"", "threshold", "PCT", "accept an SNI once this share of the endpoints works"},
 		{"", "masque-attempts", "N", "how many times to re-check a failing MASQUE endpoint before calling it dead"},
+		{"", "masque-pq", "", "offer the post-quantum key exchange (X25519MLKEM768); off by default, P-256 fits in one packet"},
 	}, netSpecs...)}
 
 	socksGroup = flagGroup{"SOCKS proxy", []flagSpec{
@@ -285,6 +300,7 @@ func setupScanFlags(fs *flag.FlagSet, o *options) {
 	fs.StringVar(&o.confType, "conf-type", confTypeNative, "")
 	fs.StringVar(&masqueSNI, "masque-sni", masqueDefaultSNI, "")
 	fs.IntVar(&masqueAttempts, "masque-attempts", masqueDefaultAttempts, "")
+	fs.BoolVar(&masquePQ, "masque-pq", false, "")
 	fs.StringVar(&o.through, "through", "", "")
 	fs.StringVar(&o.innerProto, "inner-proto", protoWG, "")
 	fs.BoolVar(&o.tableOff, "table-off", false, "")
@@ -325,10 +341,23 @@ func setupFindSNIFlags(fs *flag.FlagSet, o *options) {
 	intFlag(fs, &o.tunnelParallel, masqueRoundTargets, "jt", "tunnel-jobs")
 	fs.IntVar(&o.threshold, "threshold", defaultSNIThreshold, "")
 	fs.IntVar(&masqueAttempts, "masque-attempts", masqueDefaultAttempts, "")
+	fs.BoolVar(&masquePQ, "masque-pq", false, "")
 	fs.BoolVar(&o.plain, "plain", false, "")
 	strFlag(fs, &o.proto, protoMASQUE, "p", "proto")
 	o.perSubnet = findSNISample
 	o.tunPingCheck = true
+}
+
+// rrwms: the tunnel command behind netifd's proto masque.
+func setupTunnelFlags(fs *flag.FlagSet, o *options) {
+	strFlag(fs, &o.accountPath, defaultAccount, "a", "account")
+	strFlag(fs, &o.endpoint, "", "e", "endpoint")
+	strFlag(fs, &o.proto, protoMASQUE, "p", "proto")
+	fs.StringVar(&o.tunDev, "dev", defaultTunDev, "")
+	fs.IntVar(&o.mtu, "mtu", 0, "")
+	fs.StringVar(&o.hook, "hook", "", "")
+	fs.StringVar(&masqueSNI, "masque-sni", masqueDefaultSNI, "")
+	fs.BoolVar(&masquePQ, "masque-pq", false, "")
 }
 
 func setupSocksFlags(fs *flag.FlagSet, o *options) {
@@ -342,6 +371,7 @@ func setupSocksFlags(fs *flag.FlagSet, o *options) {
 	addAWGFlags(fs, o)
 	fs.StringVar(&masqueSNI, "masque-sni", masqueDefaultSNI, "")
 	fs.IntVar(&masqueAttempts, "masque-attempts", masqueDefaultAttempts, "")
+	fs.BoolVar(&masquePQ, "masque-pq", false, "")
 	fs.StringVar(&o.through, "through", "", "")
 	fs.StringVar(&o.innerProto, "inner-proto", protoWG, "")
 	o.perSubnet = 1

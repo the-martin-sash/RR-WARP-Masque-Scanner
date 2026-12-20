@@ -12,10 +12,13 @@
 					"getSettings",
 					"scanStatus",
 					"scanResult",
-					"scanLog"
+					"scanLog",
+					"masqueStatus"
 				]
 			},
-			"uci": [ "network" ]
+			"uci": [
+				"network"
+			]
 		},
 		"write": {
 			"ubus": {
@@ -28,10 +31,14 @@
 					"scanStop",
 					"scanLogClear",
 					"applyBest",
-					"scanResultClear"
+					"scanResultClear",
+					"masqueApply",
+					"masqueDown"
 				]
 			},
-			"uci": [ "network" ]
+			"uci": [
+				"network"
+			]
 		}
 	}
 }

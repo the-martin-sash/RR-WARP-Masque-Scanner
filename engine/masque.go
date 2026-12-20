@@ -54,9 +54,13 @@ const (
 // answered nothing, while all four of these worked (20-21 of 28 ip:port pairs,
 // the usual flap), reproduced on two hosts in different regions.
 var (
+	// rrwms: 162.159.199.1 and .2 answer HTTP/3 as well - measured from CI
+	// runners and from a Russian mobile network while building Trames.
 	masquePoolsV4 = []netip.Prefix{
 		netip.MustParsePrefix("162.159.198.1/32"),
 		netip.MustParsePrefix("162.159.198.2/32"),
+		netip.MustParsePrefix("162.159.199.1/32"),
+		netip.MustParsePrefix("162.159.199.2/32"),
 	}
 	masquePoolsV6 = []netip.Prefix{
 		netip.MustParsePrefix("2606:4700:103::1/128"),
@@ -100,6 +104,12 @@ var masqueAcct *masqueAccount
 
 // -masque-attempts overrides this.
 var masqueAttempts = masqueDefaultAttempts
+
+// rrwms: -masque-pq turns this on. Off by default: the post-quantum key share
+// (X25519MLKEM768) makes the QUIC ClientHello span two packets, and on some
+// Russian mobile networks that handshake stalls, while a P-256 key share fits
+// in one packet and connected every time (measured while building Trames).
+var masquePQ = false
 
 // -masque-sni overrides this. The endpoint never matches the SNI anyway and the
 // peer is pinned by public key, so the name is free to be anything DPI lets
@@ -268,7 +278,16 @@ func (a masqueAccount) tlsConfig() (*tls.Config, error) {
 	if err != nil {
 		return nil, err
 	}
-	return api.PrepareTlsConfig(priv, peerPub, cert, masqueSNI, false)
+	cfg, err := api.PrepareTlsConfig(priv, peerPub, cert, masqueSNI, false)
+	if err != nil {
+		return nil, err
+	}
+	if !masquePQ {
+		// Only the first preference gets a key share, so the ClientHello carries
+		// one P-256 share and stays in a single packet.
+		cfg.CurvePreferences = []tls.CurveID{tls.CurveP256, tls.X25519}
+	}
+	return cfg, nil
 }
 
 func (a masqueAccount) localAddrs() ([]netip.Addr, error) {
@@ -316,7 +335,7 @@ func renderMasqueConf(endpoint string, h2 bool) ([]byte, error) {
 	}
 	c := usqueConf{
 		PrivateKey:     masqueAcct.PrivateKey,
-		EndpointV4:     masquePoolsV4[len(masquePoolsV4)-1].Addr().String(),
+		EndpointV4:     masquePoolsV4[1].Addr().String(), // usque's own default
 		EndpointV6:     masquePoolsV6[len(masquePoolsV6)-1].Addr().String(),
 		EndpointPubKey: masqueAcct.PeerPublicKey,
 		ID:             masqueAcct.ID,

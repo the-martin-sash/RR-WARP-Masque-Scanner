@@ -29,6 +29,13 @@ const SCAN_ID = RUNDIR + '/scanid';
 const REG_LOG = RUNDIR + '/register.log';
 const REG_MARK = RUNDIR + '/registering';
 
+// rrwms: the MASQUE interface. Its name is also the TUN device's name, the one
+// podkop and the firewall see.
+const MASQUE_IFACE = 'warp';
+const MASQUE_ZONE = 'warp';
+const MASQUE_PROTO_SCRIPT = '/lib/netifd/proto/masque.sh';
+const MASQUE_DEFAULT_ENDPOINT = '162.159.198.1:443';
+
 // RouteRich hardware OUI, checked by device_check below. Every const lives at
 // the top of the file: this ucode build mis-resolves a const declared between
 // functions, which surfaced as "left-hand side is not a function" from two
@@ -125,6 +132,8 @@ const DEFAULTS = {
 	gen_i1: '',
 	i1: '',
 	i1_sni: '',
+	// rrwms: SNI for MASQUE scans; empty means the engine default.
+	masque_sni: '',
 	full: 0,
 	ipv6: 0,
 	speed: 0,
@@ -263,6 +272,8 @@ function account_status() {
 	let addr = a.ipv4 != null ? a.ipv4 : a.address;
 	let priv = a.private_key;
 	let peer = a.peer_public_key;
+	// rrwms: the MASQUE device registered alongside (engine register.go).
+	const mq = (type(a.masque) == 'object' && a.masque.id) ? a.masque : null;
 	return {
 		registered: true,
 		registering: register_running(),
@@ -270,6 +281,9 @@ function account_status() {
 		address: addr == null ? '' : addr,
 		private_key: priv == null ? '' : priv,
 		peer_public_key: peer == null ? '' : peer,
+		masque: mq != null,
+		masque_ipv4: (mq && mq.ipv4) ? mq.ipv4 : '',
+		masque_ipv6: (mq && mq.ipv6) ? mq.ipv6 : '',
 	};
 }
 
@@ -364,6 +378,22 @@ function uci_get(sel) {
 	return command('uci -q get ' + sel);
 }
 
+// rrwms: what the page needs to build a usque config.json for a MASQUE
+// endpoint - the same fields the engine's renderMasqueConf writes.
+function masque_conf_base() {
+	const a = read_json_file(ACCOUNT);
+	if (!a || type(a.masque) != 'object' || !a.masque.id) return null;
+	const m = a.masque;
+	return {
+		private_key: m.private_key ?? '',
+		endpoint_pub_key: m.peer_public_key ?? '',
+		id: m.id ?? '',
+		access_token: m.token ?? '',
+		ipv4: m.ipv4 ?? '',
+		ipv6: m.ipv6 ?? '',
+	};
+}
+
 // Values the UI needs to build a client .conf for a found endpoint. The engine's
 function conf_base() {
 	const a = account_status();
@@ -381,6 +411,7 @@ function conf_base() {
 		mtu: uci_get('network.warp.mtu') || '1280',
 		keepalive: uci_get('network.warp_peer.persistent_keepalive') || '25',
 		allowed_ips: uci_get('network.warp_peer.allowed_ips') || '0.0.0.0/0',
+		masque: masque_conf_base(),
 	};
 }
 
@@ -444,7 +475,7 @@ function get_settings() {
 	let out = {};
 	const keys = ['hosts', 'timeout', 'jobs', 'sample', 'proto', 'tg', 'tg_only',
 		'tun_ping', 'tun_ping_count',
-		'stable_only', 'port', 'jc', 'jmin', 'jmax', 'gen_i1', 'i1', 'i1_sni',
+		'stable_only', 'port', 'jc', 'jmin', 'jmax', 'gen_i1', 'i1', 'i1_sni', 'masque_sni',
 		'full', 'ipv6', 'speed', 'speed_top', 'exclude', 'exclude_nodes', 'include_nodes',
 		'include_countries', 'exclude_countries'];
 	for (let i = 0; i < length(keys); i++) {
@@ -512,6 +543,7 @@ function save_opts(req) {
 	if (a.gen_i1 != null) merged.gen_i1 = trim_or(a.gen_i1, '');
 	if (a.i1 != null) merged.i1 = trim_or(a.i1, '');
 	if (a.i1_sni != null) merged.i1_sni = trim_or(a.i1_sni, '');
+	if (a.masque_sni != null) merged.masque_sni = trim_or(a.masque_sni, '');
 	if (a.exclude != null) merged.exclude = a.exclude;
 	if (a.exclude_nodes != null) merged.exclude_nodes = a.exclude_nodes;
 	if (a.include_nodes != null) merged.include_nodes = a.include_nodes;
@@ -540,6 +572,7 @@ function save_opts(req) {
 		',"gen_i1":"' + json_escape(merged.gen_i1) + '"' +
 		',"i1":"' + json_escape(merged.i1) + '"' +
 		',"i1_sni":"' + json_escape(merged.i1_sni) + '"' +
+		',"masque_sni":"' + json_escape(merged.masque_sni ?? '') + '"' +
 		',"exclude":' + json_array_of_strings(merged.exclude) +
 		',"exclude_nodes":' + json_array_of_strings(merged.exclude_nodes) +
 		',"include_nodes":' + json_array_of_strings(merged.include_nodes) +
@@ -591,6 +624,10 @@ function build_scan_args(s) {
 	push(args, '-jt', '' + s.jobs);
 	if (s.port) push(args, '--port', '' + s.port);
 	if (s.ipv6) push(args, '-6');
+	// rrwms: MASQUE has two fixed anycast blocks, no subnets, nodes or
+	// obfuscation - the engine refuses those flags, so they are not passed.
+	const masque = (s.proto == 'masque' || s.proto == 'masque-h2');
+	if (masque && s.masque_sni) push(args, '--masque-sni', s.masque_sni);
 	if (s.speed) {
 		push(args, '--speed');
 		// Without a cap the engine measures every endpoint the tables pick,
@@ -598,6 +635,8 @@ function build_scan_args(s) {
 		// user waits on the page.
 		if (s.speed_top > 0) push(args, '--speed-top', '' + s.speed_top);
 	}
+
+	if (masque) return args;
 
 	// node/country filters
 	if (length(s.include_nodes)) push(args, '--node', join_list(s.include_nodes, ','));
@@ -846,6 +885,9 @@ function scan_result(req) {
 
 	return {
 		endpoints: slice,
+		// rrwms: the protocol of the run, so MASQUE rows get a usque config
+		// and the interface button.
+		proto: d.proto ?? '',
 		working: working,
 		probed: d.probed ?? 0,
 		tg_working: tg,
@@ -1030,6 +1072,145 @@ function apply_best(req) {
 	};
 }
 
+
+// ----------------------------------------------------------------- masque ---
+// rrwms: the MASQUE endpoint a scan found becomes a router interface
+// (proto masque, /lib/netifd/proto/masque.sh) with a firewall zone of its own.
+// No default route: podkop, pbr or a static route decides what goes through.
+
+function valid_masque_endpoint(ep) {
+	if (match(ep, /^\d+\.\d+\.\d+\.\d+:\d+$/)) return true;
+	if (match(ep, /^\[[0-9a-fA-F:]+\]:\d+$/)) return true;
+	return false;
+}
+
+function netifd_knows_masque() {
+	const out = command('ubus call network get_proto_handlers 2>/dev/null');
+	return index(out, '"masque"') >= 0;
+}
+
+function ensure_masque_zone() {
+	// Find a zone named warp; create it with the interface in it.
+	let sec = '';
+	const list = command("uci -q show firewall | sed -n \"s/^firewall\\.\\([^.]*\\)\\.name='" + MASQUE_ZONE + "'$/\\1/p\" | head -1");
+	if (length(list)) sec = list;
+	if (!length(sec)) {
+		sec = command('uci -q add firewall zone');
+		if (!length(sec)) return false;
+		command('uci -q set firewall.' + sec + '.name=' + shellquote(MASQUE_ZONE));
+		command('uci -q set firewall.' + sec + '.input=REJECT');
+		command('uci -q set firewall.' + sec + '.output=ACCEPT');
+		command('uci -q set firewall.' + sec + '.forward=REJECT');
+		command('uci -q set firewall.' + sec + '.masq=1');
+		command('uci -q set firewall.' + sec + '.mtu_fix=1');
+		// LAN clients routed into the tunnel (pbr, a static route) need this;
+		// podkop on the router itself does not, and it costs nothing.
+		const fwd = command('uci -q add firewall forwarding');
+		if (length(fwd)) {
+			command('uci -q set firewall.' + fwd + '.src=lan');
+			command('uci -q set firewall.' + fwd + '.dest=' + shellquote(MASQUE_ZONE));
+		}
+	}
+	const nets = command('uci -q get firewall.' + sec + '.network');
+	if (index(' ' + nets + ' ', ' ' + MASQUE_IFACE + ' ') < 0)
+		command('uci -q add_list firewall.' + sec + '.network=' + shellquote(MASQUE_IFACE));
+	command('uci -q commit firewall');
+	return true;
+}
+
+function masque_apply(req) {
+	const a = req.args ?? {};
+	const endpoint = trim_or(a.endpoint, MASQUE_DEFAULT_ENDPOINT);
+	const transport = (a.transport == 'h2' || a.transport == 'masque-h2') ? 'h2' : 'h3';
+	const sni = trim_or(a.sni, '');
+	if (!valid_masque_endpoint(endpoint))
+		return { error: 'bad endpoint: ' + endpoint };
+	if (match(sni, /[^A-Za-z0-9.-]/))
+		return { error: 'bad SNI: ' + sni };
+	const acct = read_json_file(ACCOUNT);
+	if (!acct || type(acct.masque) != 'object' || !acct.masque.id)
+		return { error: 'the WARP account has no MASQUE device - register it again' };
+	if (!file_exists(MASQUE_PROTO_SCRIPT))
+		return { error: 'netifd handler missing: ' + MASQUE_PROTO_SCRIPT + ' - reinstall the package' };
+
+	const i = 'network.' + MASQUE_IFACE;
+	const existed = length(command('uci -q get ' + i)) > 0;
+	const proto = command('uci -q get ' + i + '.proto');
+	if (existed && proto != 'masque')
+		return { error: "interface '" + MASQUE_IFACE + "' already exists with proto " + proto +
+			' - rename or delete it first' };
+	if (!existed) command('uci -q set ' + i + '=interface');
+	command('uci -q set ' + i + '.proto=masque');
+	command('uci -q set ' + i + '.endpoint=' + shellquote(endpoint));
+	command('uci -q set ' + i + '.transport=' + transport);
+	if (length(sni)) command('uci -q set ' + i + '.sni=' + shellquote(sni));
+	else command('uci -q delete ' + i + '.sni');
+	if (!length(command('uci -q get ' + i + '.mtu'))) command('uci -q set ' + i + '.mtu=1280');
+	command('uci -q set ' + i + '.auto=1');
+	command('uci -q commit network');
+	const zoned = ensure_masque_zone();
+
+	let restarted = false;
+	if (netifd_knows_masque()) {
+		command('/etc/init.d/network reload >/dev/null 2>&1');
+		command('ifup ' + MASQUE_IFACE + ' >/dev/null 2>&1');
+	} else {
+		// netifd reads protocol handlers only when it starts, so the first
+		// interface after installing the package needs a network restart. It is
+		// detached: the restart briefly drops this very request's connection.
+		command("setsid sh -c 'sleep 1; /etc/init.d/network restart; /etc/init.d/firewall reload' </dev/null >/dev/null 2>&1 &");
+		restarted = true;
+	}
+	if (zoned && !restarted) command('/etc/init.d/firewall reload >/dev/null 2>&1');
+	rpclog('masqueApply', endpoint + ' ' + transport + (length(sni) ? ' sni ' + sni : '') +
+		(restarted ? ' (network restart)' : ''));
+	return {
+		ok: true,
+		interface: MASQUE_IFACE,
+		endpoint: endpoint,
+		transport: transport,
+		created: !existed,
+		network_restart: restarted,
+		zone: zoned,
+	};
+}
+
+function masque_status() {
+	const i = 'network.' + MASQUE_IFACE;
+	const proto = command('uci -q get ' + i + '.proto');
+	if (proto != 'masque') return { configured: false, interface: MASQUE_IFACE };
+	let st = null;
+	try { st = json(command('ubus call network.interface.' + MASQUE_IFACE + ' status 2>/dev/null')); } catch (e) {}
+	let addr = '';
+	if (st && type(st['ipv4-address']) == 'array' && length(st['ipv4-address']))
+		addr = st['ipv4-address'][0].address ?? '';
+	// The engine's own lines, newest last: netifd logs the daemon's output.
+	const log = command("logread -e 'warp|rrwms|masque' 2>/dev/null | tail -n 15");
+	return {
+		configured: true,
+		interface: MASQUE_IFACE,
+		endpoint: command('uci -q get ' + i + '.endpoint'),
+		transport: command('uci -q get ' + i + '.transport') || 'h3',
+		sni: command('uci -q get ' + i + '.sni'),
+		up: st ? (st.up == true) : false,
+		pending: st ? (st.pending == true) : false,
+		uptime: (st && st.uptime != null) ? st.uptime : 0,
+		device: (st && st.l3_device) ? st.l3_device : '',
+		address: addr,
+		error: (st && type(st.errors) == 'array' && length(st.errors)) ? (st.errors[0].code ?? '') : '',
+		handler: netifd_knows_masque(),
+		log: log,
+	};
+}
+
+function masque_down() {
+	command('ifdown ' + MASQUE_IFACE + ' >/dev/null 2>&1');
+	command('uci -q set network.' + MASQUE_IFACE + '.auto=0');
+	command('uci -q commit network');
+	rpclog('masqueDown', MASQUE_IFACE);
+	return { ok: true };
+}
+
 // ------------------------------------------------------------------- table --
 
 const methods = {
@@ -1047,7 +1228,10 @@ const methods = {
 	},
 	version: {
 		call: function() {
-			const v = command("sed -n 's/^Version: //p' /usr/lib/opkg/info/luci-app-rrwms.control 2>/dev/null");
+			let v = command("sed -n 's/^Version: //p' /usr/lib/opkg/info/luci-app-rrwms.control 2>/dev/null");
+			// OpenWrt 25.12 (apk) has no opkg control file; the engine carries
+			// the same version string.
+			if (!length(v)) v = command(BIN + ' version 2>/dev/null | head -1');
 			return { version: length(v) ? v : 'unknown' };
 		}
 	},
@@ -1069,7 +1253,7 @@ const methods = {
 		args: {
 			sample: 0, timeout: 0, jobs: 0, port: 0,
 			jc: 0, jmin: 0, jmax: 0,
-			proto: '', gen_i1: '', i1: '', i1_sni: '',
+			proto: '', gen_i1: '', i1: '', i1_sni: '', masque_sni: '',
 			tg: false, tg_only: false, tun_ping: false, tun_ping_count: 0,
 			stable_only: false,
 			full: false, ipv6: false, speed: false, speed_top: 0,
@@ -1103,6 +1287,17 @@ const methods = {
 	applyBest: {
 		args: { iface: '', endpoint: '' },
 		call: function(req) { return apply_best(req); }
+	},
+	// rrwms: the MASQUE interface.
+	masqueApply: {
+		args: { endpoint: '', transport: '', sni: '' },
+		call: function(req) { return masque_apply(req); }
+	},
+	masqueStatus: {
+		call: function() { return masque_status(); }
+	},
+	masqueDown: {
+		call: function() { return masque_down(); }
 	},
 };
 

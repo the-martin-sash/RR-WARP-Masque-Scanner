@@ -28,6 +28,9 @@ var callRenewAccount  = rrwmsRpc.callRenewAccount;
 var callDeleteAccount = rrwmsRpc.callDeleteAccount;
 var callRegisterLog   = rrwmsRpc.callRegisterLog;
 var callApplyBest     = rrwmsRpc.callApplyBest;
+var callMasqueApply   = rrwmsRpc.callMasqueApply;
+var callMasqueStatus  = rrwmsRpc.callMasqueStatus;
+var callMasqueDown    = rrwmsRpc.callMasqueDown;
 
 var mkCheckList     = wdg.mkCheckList;
 var checkListValues = wdg.checkListValues;
@@ -84,7 +87,7 @@ return view.extend({
 
 		headerEl.appendChild(E('h2', {}, 'RR WARP Masque Scanner'));
 		var descr = E('div', { 'class': 'cbi-map-descr' },
-			'Поиск рабочих Cloudflare WARP-эндпоинтов через userspace-движок AmneziaWG. Версия: ');
+			'Поиск рабочих Cloudflare WARP-эндпоинтов (AmneziaWG, WireGuard, MASQUE) и интерфейс WARP MASQUE на роутере. Версия: ');
 		descr.appendChild(appVerEl);
 		headerEl.appendChild(descr);
 
@@ -157,6 +160,9 @@ return view.extend({
 
 		// --- account ------------------------------------------------------
 		headerRow.appendChild(this.renderAccount(acct));
+
+		// --- MASQUE interface (rrwms) ------------------------------------------
+		wrap.appendChild(this.renderMasque(acct));
 
 		// --- scan ---------------------------------------------------------
 		wrap.appendChild(this.renderScan(s, res0));
@@ -426,12 +432,32 @@ return view.extend({
 
 		var protoSel = E('select', { name: 'proto' });
 		[['awg', 'AmneziaWG (обфусцированный, рекомендуется)'],
-		 ['wg', 'WireGuard (чистый, часто режется DPI)']].forEach(function(o) {
+		 ['wg', 'WireGuard (чистый, часто режется DPI)'],
+		 ['masque', 'WARP MASQUE, HTTP/3 (QUIC)'],
+		 ['masque-h2', 'WARP MASQUE, HTTP/2 (TCP)']].forEach(function(o) {
 			var opt = E('option', { value: o[0] }, o[1]);
 			if (s.proto === o[0]) opt.selected = true;
 			protoSel.appendChild(opt);
 		});
 		sec.appendChild(f('Протокол', protoSel));
+
+		// rrwms: MASQUE has its own knob, the SNI, and none of the AmneziaWG
+		// ones; the subnets and nodes do not apply either (two fixed anycast
+		// blocks, one node per network), so those rows step aside.
+		var masqueSniRow = f('SNI для MASQUE', E('input', {
+			type: 'text', name: 'masque_sni', style: 'width:280px;max-width:100%',
+			value: s.masque_sni || '', placeholder: 'consumer-masque.cloudflareclient.com'
+		}));
+		masqueSniRow.appendChild(E('div', { style: 'color:#777;font-size:11px;margin-top:2px' },
+			'Пусто — стандартный. Другое имя иногда проходит DPI; его же получит интерфейс warp.'));
+		sec.appendChild(masqueSniRow);
+		var awgOnlyRows = [];
+		var syncProtoUi = function() {
+			var mq = protoSel.value === 'masque' || protoSel.value === 'masque-h2';
+			masqueSniRow.style.display = mq ? '' : 'none';
+			awgOnlyRows.forEach(function(r) { r.style.display = mq ? 'none' : ''; });
+		};
+		protoSel.addEventListener('change', syncProtoUi);
 
 		var tgChk = E('input', { type: 'checkbox', name: 'tg' });
 		if (s.tg) tgChk.checked = true;
@@ -507,6 +533,7 @@ return view.extend({
 				dropdowns[key] = dd;
 			}
 			sec.appendChild(wrap);
+			awgOnlyRows.push(wrap);
 		};
 
 		addSection('Исключить подсети', 'Отмеченные подсети будут пропущены при сканировании.',
@@ -531,7 +558,7 @@ return view.extend({
 		junkRow.appendChild(num('jmin', s.jmin, 1, 1280, 70));
 		junkRow.appendChild(document.createTextNode(' '));
 		junkRow.appendChild(num('jmax', s.jmax, 1, 1280, 70));
-		advBody.appendChild(f('Jc / Jmin / Jmax', junkRow));
+		awgOnlyRows.push(advBody.appendChild(f('Jc / Jmin / Jmax', junkRow)));
 
 		var i1Sel = E('select', { name: 'gen_i1' });
 		[['', '(не генерировать)'], ['quic', 'QUIC'], ['dns', 'DNS'], ['sip', 'SIP'],
@@ -540,14 +567,14 @@ return view.extend({
 			if ((s.gen_i1 || '') === o[0]) opt.selected = true;
 			i1Sel.appendChild(opt);
 		});
-		advBody.appendChild(f('Генерировать I1', i1Sel));
+		awgOnlyRows.push(advBody.appendChild(f('Генерировать I1', i1Sel)));
 		// max-width alongside width: on a phone a fixed 280/380px input is wider
 		// than the screen and gave the whole page a horizontal scrollbar. The
 		// max-width lets it shrink and the width in px keeps the desktop look.
-		advBody.appendChild(f('I1-sni (хост для маскировки)',
-			E('input', { type: 'text', name: 'i1_sni', style: 'width:280px;max-width:100%', value: s.i1_sni || '' })));
-		advBody.appendChild(f('Свой I1',
-			E('input', { type: 'text', name: 'i1', style: 'width:380px;max-width:100%', value: s.i1 || '', placeholder: '(по умолчанию — встроенный)' })));
+		awgOnlyRows.push(advBody.appendChild(f('I1-sni (хост для маскировки)',
+			E('input', { type: 'text', name: 'i1_sni', style: 'width:280px;max-width:100%', value: s.i1_sni || '' }))));
+		awgOnlyRows.push(advBody.appendChild(f('Свой I1',
+			E('input', { type: 'text', name: 'i1', style: 'width:380px;max-width:100%', value: s.i1 || '', placeholder: '(по умолчанию — встроенный)' }))));
 		advBody.appendChild(f('Только порт', num('port', s.port, 0, 65535, 90, '0 — искать автоматически; иначе 1–65535')));
 
 		var fullChk = E('input', { type: 'checkbox', name: 'full' });
@@ -560,6 +587,7 @@ return view.extend({
 
 		adv.appendChild(advBody);
 		sec.appendChild(adv);
+		syncProtoUi();
 
 		// --- speed test section -------------------------------------------
 		var spSection = E('div', { 'class': 'cbi-section rrwms-panel' });
@@ -681,6 +709,7 @@ return view.extend({
 			gen_i1: g('gen_i1') || '',
 			i1: g('i1') || '',
 			i1_sni: g('i1_sni') || '',
+			masque_sni: g('masque_sni') || '',
 			tg: c('tg'), tg_only: c('tg_only'),
 			tun_ping: c('tun_ping'),
 			tun_ping_count: parseInt(g('tun_ping_count'), 10) || 10,
@@ -792,6 +821,107 @@ return view.extend({
 
 	// Enable/disable the account buttons, leaving a re-registration that is
 	// already in progress alone (pollRegistration owns that state).
+	// rrwms: the WARP MASQUE interface - status, the endpoint it uses, and the
+	// way to switch it off. Created from a MASQUE scan result.
+	renderMasque: function(acct) {
+		var self = this;
+		var box = E('div', { 'class': 'cbi-section rrwms-panel', style: 'margin-bottom:14px' });
+		box.appendChild(E('h3', {}, 'Интерфейс WARP MASQUE'));
+		box.appendChild(E('p', { 'class': 'text-muted', style: 'margin:2px 0 8px 0' },
+			'Интерфейс warp на роутере. Маршрут по умолчанию через него не ставится: что пускать в ' +
+			'туннель, решает podkop (интерфейс warp), pbr или свой маршрут. Создаётся кнопкой ' +
+			'«В интерфейс warp» у результата скана MASQUE.'));
+		var body = E('div', {}, E('em', {}, 'Загрузка…'));
+		box.appendChild(body);
+		this.masqueBody = body;
+		this.masqueAcct = acct;
+
+		var btns = E('div', { style: 'margin-top:8px;display:flex;gap:8px;flex-wrap:wrap' });
+		var defBtn = E('button', { 'class': 'btn cbi-button cbi-button-apply' }, 'Создать со стандартным эндпоинтом');
+		defBtn.addEventListener('click', function() { self.applyMasque('162.159.198.1:443', false); });
+		var downBtn = E('button', { 'class': 'btn cbi-button cbi-button-reset' }, 'Отключить');
+		downBtn.addEventListener('click', function() {
+			callMasqueDown().then(function() { self.refreshMasque(); });
+		});
+		btns.appendChild(defBtn);
+		btns.appendChild(downBtn);
+		box.appendChild(btns);
+		this.masqueDefBtn = defBtn;
+		this.masqueDownBtn = downBtn;
+
+		this.refreshMasque();
+		var tick = function() { return self.refreshMasque(); };
+		L.Poll.add(tick, 5);
+		return box;
+	},
+
+	refreshMasque: function() {
+		var self = this;
+		return callMasqueStatus().then(function(st) {
+			var body = self.masqueBody;
+			if (!body || !st) return;
+			while (body.firstChild) body.removeChild(body.firstChild);
+			var acct = self.masqueAcct || {};
+			if (self.masqueDownBtn) self.masqueDownBtn.disabled = !st.configured;
+			if (self.masqueDefBtn) self.masqueDefBtn.style.display = st.configured ? 'none' : '';
+			if (!acct.masque) {
+				body.appendChild(E('p', { style: 'color:#e8a' },
+					'В аккаунте нет устройства MASQUE. Перерегистрируйте аккаунт.'));
+				return;
+			}
+			if (!st.configured) {
+				body.appendChild(E('p', {}, 'Интерфейс ещё не создан.'));
+				return;
+			}
+			var state, color;
+			if (st.up) { state = 'ПОДКЛЮЧЁН'; color = '#16a34a'; }
+			else if (st.pending) { state = 'ПОДКЛЮЧАЕТСЯ'; color = '#b45309'; }
+			else { state = 'ОТКЛЮЧЁН'; color = '#b91c1c'; }
+			var t = E('table', { 'class': 'table' });
+			var row = function(k, v) {
+				var tr = E('tr', { 'class': 'tr' });
+				tr.appendChild(E('td', { 'class': 'td left', style: 'width:160px' }, k));
+				var td = E('td', { 'class': 'td left' });
+				td.appendChild(typeof v === 'string' ? document.createTextNode(v) : v);
+				tr.appendChild(td);
+				t.appendChild(tr);
+			};
+			row('Состояние', E('span', { style: 'background:' + color + ';color:#fff;padding:2px 8px;border-radius:3px;font-weight:600' }, state));
+			row('Эндпоинт', (st.endpoint || '—') + ' (' + (st.transport === 'h2' ? 'HTTP/2' : 'HTTP/3') + ')');
+			if (st.sni) row('SNI', st.sni);
+			if (st.address) row('Адрес', st.address + (st.device ? ' на ' + st.device : ''));
+			if (st.up && st.uptime) row('Время работы', Math.floor(st.uptime / 60) + ' мин');
+			if (st.error) row('Ошибка', st.error);
+			if (!st.handler) row('netifd', 'обработчик masque ещё не загружен — сеть перезапустится при создании');
+			body.appendChild(t);
+			if (st.log) {
+				body.appendChild(E('pre', { style: 'max-height:160px;overflow:auto;font-size:11px;white-space:pre-wrap' }, st.log));
+			}
+		}, function() {});
+	},
+
+	applyMasque: function(endpoint, h2) {
+		var self = this;
+		var root = document.querySelector('.cbi-map');
+		var sniEl = root && root.querySelector('[name="masque_sni"]');
+		var sni = sniEl ? String(sniEl.value || '').trim() : '';
+		var what = endpoint + (h2 ? ' (HTTP/2)' : ' (HTTP/3)') + (sni ? ', SNI ' + sni : '');
+		if (!window.confirm('Создать или обновить интерфейс warp с эндпоинтом ' + what + '?'))
+			return;
+		return callMasqueApply({ endpoint: endpoint, transport: h2 ? 'h2' : 'h3', sni: sni }).then(function(r) {
+			if (!r || r.error) {
+				ui.addNotification(null, E('p', {}, (r && r.error) || 'Не удалось создать интерфейс'), 'error');
+				return;
+			}
+			ui.addNotification(null, E('p', {}, r.network_restart
+				? 'Интерфейс warp создан. Сеть перезапускается, чтобы netifd подхватил протокол masque — страница может ненадолго потерять связь.'
+				: (r.created ? 'Интерфейс warp создан и запускается.' : 'Интерфейс warp обновлён и перезапускается.')), 'info');
+			window.setTimeout(function() { self.refreshMasque(); }, 3000);
+		}, function(e) {
+			ui.addNotification(null, E('p', {}, 'Ошибка: ' + e), 'error');
+		});
+	},
+
 	setAccountActionsEnabled: function(on) {
 		var btn = this.regBtn;
 		if (btn && btn.textContent !== 'Регистрация...') {
