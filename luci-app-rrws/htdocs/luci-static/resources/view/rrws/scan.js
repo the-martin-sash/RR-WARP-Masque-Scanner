@@ -451,10 +451,25 @@ return view.extend({
 		masqueSniRow.appendChild(E('div', { style: 'color:#777;font-size:11px;margin-top:2px' },
 			'Пусто — стандартный. Другое имя иногда проходит DPI; его же получит интерфейс warp.'));
 		sec.appendChild(masqueSniRow);
+
+		var pqChk = E('input', { type: 'checkbox', name: 'masque_pq' });
+		if (s.masque_pq) pqChk.checked = true;
+		var pqRow = f('', chkLabel(pqChk, ' Пост-квантовый обмен ключами (X25519MLKEM768)'));
+		pqRow.appendChild(E('div', { style: 'color:#777;font-size:11px;margin-top:2px' },
+			'Выключено — классический P-256: первый пакет QUIC тогда помещается в один пакет, а в ' +
+			'некоторых мобильных сетях пост-квантовое рукопожатие зависает. Если с ним интерфейс не ' +
+			'подключится, он сам перейдёт на P-256.'));
+		sec.appendChild(pqRow);
+
+		var v6Chk = E('input', { type: 'checkbox', name: 'masque_ipv6' });
+		if (s.masque_ipv6) v6Chk.checked = true;
+		var v6Row = f('', chkLabel(v6Chk, ' Интерфейсу warp — также IPv6-адрес аккаунта'));
+		sec.appendChild(v6Row);
+		var masqueRows = [masqueSniRow, pqRow, v6Row];
 		var awgOnlyRows = [];
 		var syncProtoUi = function() {
 			var mq = protoSel.value === 'masque' || protoSel.value === 'masque-h2';
-			masqueSniRow.style.display = mq ? '' : 'none';
+			masqueRows.forEach(function(r) { r.style.display = mq ? '' : 'none'; });
 			awgOnlyRows.forEach(function(r) { r.style.display = mq ? 'none' : ''; });
 		};
 		protoSel.addEventListener('change', syncProtoUi);
@@ -710,6 +725,8 @@ return view.extend({
 			i1: g('i1') || '',
 			i1_sni: g('i1_sni') || '',
 			masque_sni: g('masque_sni') || '',
+			masque_pq: c('masque_pq'),
+			masque_ipv6: c('masque_ipv6'),
 			tg: c('tg'), tg_only: c('tg_only'),
 			tun_ping: c('tun_ping'),
 			tun_ping_count: parseInt(g('tun_ping_count'), 10) || 10,
@@ -889,6 +906,8 @@ return view.extend({
 			row('Состояние', E('span', { style: 'background:' + color + ';color:#fff;padding:2px 8px;border-radius:3px;font-weight:600' }, state));
 			row('Эндпоинт', (st.endpoint || '—') + ' (' + (st.transport === 'h2' ? 'HTTP/2' : 'HTTP/3') + ')');
 			if (st.sni) row('SNI', st.sni);
+			row('Обмен ключами', st.pq ? 'пост-квантовый (X25519MLKEM768)' : 'P-256');
+			if (st.ipv6) row('IPv6', 'включён');
 			if (st.address) row('Адрес', st.address + (st.device ? ' на ' + st.device : ''));
 			if (st.up && st.uptime) row('Время работы', Math.floor(st.uptime / 60) + ' мин');
 			if (st.error) row('Ошибка', st.error);
@@ -905,10 +924,15 @@ return view.extend({
 		var root = document.querySelector('.cbi-map');
 		var sniEl = root && root.querySelector('[name="masque_sni"]');
 		var sni = sniEl ? String(sniEl.value || '').trim() : '';
-		var what = endpoint + (h2 ? ' (HTTP/2)' : ' (HTTP/3)') + (sni ? ', SNI ' + sni : '');
+		var pqEl = root && root.querySelector('[name="masque_pq"]');
+		var v6El = root && root.querySelector('[name="masque_ipv6"]');
+		var pq = !!(pqEl && pqEl.checked);
+		var v6 = !!(v6El && v6El.checked);
+		var what = endpoint + (h2 ? ' (HTTP/2)' : ' (HTTP/3)') + (sni ? ', SNI ' + sni : '') +
+			(pq ? ', пост-квантовый обмен ключами' : '') + (v6 ? ', с IPv6' : '');
 		if (!window.confirm('Создать или обновить интерфейс warp с эндпоинтом ' + what + '?'))
 			return;
-		return callMasqueApply({ endpoint: endpoint, transport: h2 ? 'h2' : 'h3', sni: sni }).then(function(r) {
+		return callMasqueApply({ endpoint: endpoint, transport: h2 ? 'h2' : 'h3', sni: sni, pq: pq, ipv6: v6 }).then(function(r) {
 			if (!r || r.error) {
 				ui.addNotification(null, E('p', {}, (r && r.error) || 'Не удалось создать интерфейс'), 'error');
 				return;

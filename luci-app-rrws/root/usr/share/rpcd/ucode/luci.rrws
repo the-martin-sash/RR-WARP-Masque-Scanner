@@ -134,6 +134,10 @@ const DEFAULTS = {
 	i1_sni: '',
 	// MASQUE fork: SNI for MASQUE scans; empty means the engine default.
 	masque_sni: '',
+	// MASQUE fork: post-quantum key exchange (off: P-256 fits in one packet)
+	// and the account's IPv6 address on the warp interface.
+	masque_pq: 0,
+	masque_ipv6: 0,
 	full: 0,
 	ipv6: 0,
 	speed: 0,
@@ -475,7 +479,7 @@ function get_settings() {
 	let out = {};
 	const keys = ['hosts', 'timeout', 'jobs', 'sample', 'proto', 'tg', 'tg_only',
 		'tun_ping', 'tun_ping_count',
-		'stable_only', 'port', 'jc', 'jmin', 'jmax', 'gen_i1', 'i1', 'i1_sni', 'masque_sni',
+		'stable_only', 'port', 'jc', 'jmin', 'jmax', 'gen_i1', 'i1', 'i1_sni', 'masque_sni', 'masque_pq', 'masque_ipv6',
 		'full', 'ipv6', 'speed', 'speed_top', 'exclude', 'exclude_nodes', 'include_nodes',
 		'include_countries', 'exclude_countries'];
 	for (let i = 0; i < length(keys); i++) {
@@ -544,6 +548,8 @@ function save_opts(req) {
 	if (a.i1 != null) merged.i1 = trim_or(a.i1, '');
 	if (a.i1_sni != null) merged.i1_sni = trim_or(a.i1_sni, '');
 	if (a.masque_sni != null) merged.masque_sni = trim_or(a.masque_sni, '');
+	if (a.masque_pq != null) merged.masque_pq = a.masque_pq ? 1 : 0;
+	if (a.masque_ipv6 != null) merged.masque_ipv6 = a.masque_ipv6 ? 1 : 0;
 	if (a.exclude != null) merged.exclude = a.exclude;
 	if (a.exclude_nodes != null) merged.exclude_nodes = a.exclude_nodes;
 	if (a.include_nodes != null) merged.include_nodes = a.include_nodes;
@@ -573,6 +579,8 @@ function save_opts(req) {
 		',"i1":"' + json_escape(merged.i1) + '"' +
 		',"i1_sni":"' + json_escape(merged.i1_sni) + '"' +
 		',"masque_sni":"' + json_escape(merged.masque_sni ?? '') + '"' +
+		',"masque_pq":' + (merged.masque_pq ? 1 : 0) +
+		',"masque_ipv6":' + (merged.masque_ipv6 ? 1 : 0) +
 		',"exclude":' + json_array_of_strings(merged.exclude) +
 		',"exclude_nodes":' + json_array_of_strings(merged.exclude_nodes) +
 		',"include_nodes":' + json_array_of_strings(merged.include_nodes) +
@@ -628,6 +636,7 @@ function build_scan_args(s) {
 	// obfuscation - the engine refuses those flags, so they are not passed.
 	const masque = (s.proto == 'masque' || s.proto == 'masque-h2');
 	if (masque && s.masque_sni) push(args, '--masque-sni', s.masque_sni);
+	if (masque && s.masque_pq) push(args, '--masque-pq');
 	if (s.speed) {
 		push(args, '--speed');
 		// Without a cap the engine measures every endpoint the tables pick,
@@ -1140,6 +1149,8 @@ function masque_apply(req) {
 		return { error: "interface '" + MASQUE_IFACE + "' already exists with proto " + proto +
 			' - rename or delete it first' };
 	if (!existed) command('uci -q set ' + i + '=interface');
+	command('uci -q set ' + i + '.pq=' + (a.pq ? '1' : '0'));
+	command('uci -q set ' + i + '.ipv6=' + (a.ipv6 ? '1' : '0'));
 	command('uci -q set ' + i + '.proto=masque');
 	command('uci -q set ' + i + '.endpoint=' + shellquote(endpoint));
 	command('uci -q set ' + i + '.transport=' + transport);
@@ -1164,6 +1175,7 @@ function masque_apply(req) {
 	}
 	if (zoned && !restarted) command('/etc/init.d/firewall reload >/dev/null 2>&1');
 	rpclog('masqueApply', endpoint + ' ' + transport + (length(sni) ? ' sni ' + sni : '') +
+		(a.pq ? ' pq' : '') + (a.ipv6 ? ' ipv6' : '') +
 		(restarted ? ' (network restart)' : ''));
 	return {
 		ok: true,
@@ -1193,6 +1205,8 @@ function masque_status() {
 		endpoint: command('uci -q get ' + i + '.endpoint'),
 		transport: command('uci -q get ' + i + '.transport') || 'h3',
 		sni: command('uci -q get ' + i + '.sni'),
+		pq: command('uci -q get ' + i + '.pq') == '1',
+		ipv6: command('uci -q get ' + i + '.ipv6') == '1',
 		up: st ? (st.up == true) : false,
 		pending: st ? (st.pending == true) : false,
 		uptime: (st && st.uptime != null) ? st.uptime : 0,
@@ -1255,6 +1269,7 @@ const methods = {
 			sample: 0, timeout: 0, jobs: 0, port: 0,
 			jc: 0, jmin: 0, jmax: 0,
 			proto: '', gen_i1: '', i1: '', i1_sni: '', masque_sni: '',
+			masque_pq: false, masque_ipv6: false,
 			tg: false, tg_only: false, tun_ping: false, tun_ping_count: 0,
 			stable_only: false,
 			full: false, ipv6: false, speed: false, speed_top: 0,
@@ -1291,7 +1306,7 @@ const methods = {
 	},
 	// MASQUE fork: the MASQUE interface.
 	masqueApply: {
-		args: { endpoint: '', transport: '', sni: '' },
+		args: { endpoint: '', transport: '', sni: '', pq: false, ipv6: false },
 		call: function(req) { return masque_apply(req); }
 	},
 	masqueStatus: {

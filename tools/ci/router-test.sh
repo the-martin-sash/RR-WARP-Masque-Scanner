@@ -81,10 +81,24 @@ best=$(sed -n 's/^ *"endpoint": "\(.*\)",*/\1/p' /tmp/scan.json | head -n 1)
 [ -n "$best" ] || best=162.159.198.1:443
 echo "best: $best"
 
+# Waits until a line matching $1 shows up in the netifd log after line $2.
+wait_log() {
+	pat="$1"; from="$2"; limit="${3:-60}"
+	i=0
+	while [ $i -lt "$limit" ]; do
+		tail -n +"$((from + 1))" /tmp/netifd.log | grep -q -- "$pat" && return 0
+		sleep 2
+		i=$((i + 2))
+	done
+	return 1
+}
+mark() { wc -l < /tmp/netifd.log; }
+
 check_iface() {
 	label="$1"
+	wait="${2:-60}"
 	i=0
-	while [ $i -lt 60 ]; do
+	while [ $i -lt "$wait" ]; do
 		ubus call network.interface.warp status 2>/dev/null | grep -q '"up": true' && break
 		sleep 2
 		i=$((i + 2))
@@ -109,6 +123,32 @@ step "interface warp over HTTP/2"
 ubus call luci.rrws masqueApply '{"endpoint":"162.159.198.2:443","transport":"h2","sni":""}'
 sleep 3
 check_iface h2
+
+step "post-quantum key exchange and IPv6 through the backend"
+m=$(mark)
+ubus call luci.rrws masqueApply "{\"endpoint\":\"$best\",\"transport\":\"h3\",\"sni\":\"\",\"pq\":true,\"ipv6\":true}"
+[ "$(uci -q get network.warp.pq)" = 1 ] || fail "pq is not set on the interface"
+[ "$(uci -q get network.warp.ipv6)" = 1 ] || fail "ipv6 is not set on the interface"
+wait_log 'Connected to MASQUE server' "$m" 60 || fail "pq: no connection"
+check_iface pq
+ubus call network.interface.warp status | grep -q '"address": "2606:' || fail "pq: no IPv6 address with ipv6=1"
+# The GitHub runner's network passes the post-quantum handshake, so it must
+# connect with it; a fall back here would mean the option does nothing.
+tail -n +"$((m + 1))" /tmp/netifd.log | grep -q 'post-quantum key exchange)' \
+	|| fail "pq: the engine did not connect with the post-quantum key exchange"
+
+step "fall back from post-quantum to P-256 (two dead endpoints first)"
+m=$(mark)
+uci set network.warp.endpoint='192.0.2.1:443,192.0.2.2:443,162.159.198.1:443'
+uci set network.warp.pq=1
+uci set network.warp.ipv6=0
+uci commit network
+ubus call network reload
+wait_log '(P-256 key exchange)' "$m" 150 || fail "fallback: no P-256 connection in the log"
+tail -n +"$((m + 1))" /tmp/netifd.log | grep -q 'falling back to P-256 for this session' \
+	|| fail "fallback: no switch to P-256 in the log"
+tail -n +"$((m + 1))" /tmp/netifd.log | grep -E 'connect|falling|Connected' | tail -n 8
+check_iface fallback
 
 step "switch it off"
 ubus call luci.rrws masqueDown

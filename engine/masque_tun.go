@@ -41,6 +41,10 @@ const (
 	tunReadBuf       = 65536
 	tunHookTimeout   = 20 * time.Second
 	tunMaxIfNameSize = 15
+	// After this many failed dials in a row with the post-quantum key
+	// exchange, the session falls back to P-256 (the Trames rule): on some
+	// mobile networks the two-packet ClientHello never completes.
+	tunPQFallbackAfter = 2
 )
 
 func runTunnelCmd(ctx context.Context, opts options) error {
@@ -99,6 +103,7 @@ func runTunnelCmd(ctx context.Context, opts options) error {
 	// and then dropped is retried on the same endpoint first, because most
 	// drops are a blip on the path rather than a dead endpoint.
 	idx := 0
+	failsInRow := 0
 	for ctx.Err() == nil {
 		ep := endpoints[idx]
 		tunLog("connecting to %s over %s (SNI %s)", ep, mode, masqueSNI)
@@ -108,6 +113,20 @@ func runTunnelCmd(ctx context.Context, opts options) error {
 				break
 			}
 			tunLog("connect to %s failed: %v", ep, err)
+			failsInRow++
+			if masquePQ && failsInRow >= tunPQFallbackAfter {
+				masquePQ = false
+				if cfg, cerr := masqueAcct.tlsConfig(); cerr == nil {
+					t.tlsCfg = cfg
+					tunLog("post-quantum key exchange did not connect %d times - falling back to P-256 for this session", failsInRow)
+					// The same endpoint gets the first P-256 try: it may well be
+					// alive and only the key exchange stalled.
+					if !sleepCtx(ctx, tunBackoffMin) {
+						break
+					}
+					continue
+				}
+			}
 			idx = (idx + 1) % len(endpoints)
 			if !sleepCtx(ctx, backoff) {
 				break
@@ -115,8 +134,13 @@ func runTunnelCmd(ctx context.Context, opts options) error {
 			backoff = min(backoff*2, tunBackoffMax)
 			continue
 		}
-		tunLog("Connected to MASQUE server %s", ep)
+		kex := "P-256"
+		if masquePQ {
+			kex = "post-quantum"
+		}
+		tunLog("Connected to MASQUE server %s (%s key exchange)", ep, kex)
 		backoff = tunBackoffMin
+		failsInRow = 0
 		if !hooked {
 			hooked = true
 			if err := runTunHook(opts.hook, opts.tunDev, mtu, ep); err != nil {
