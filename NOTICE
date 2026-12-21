@@ -27,9 +27,13 @@ Changes made (Apache-2.0, section 4b). Code comments that start with
 - engine: new "tunnel" command - one WARP MASQUE connection behind a kernel
   TUN device, with reconnects, endpoint rotation and a fall back from the
   post-quantum key exchange to P-256 when the former does not connect.
+- engine: scans can check YouTube (-youtube) and up to three sites of the
+  user's choice (-site) through the tunnel; the JSON report lists the best
+  endpoint first.
 - netifd protocol handler "masque" (/lib/netifd/proto/masque.sh) and its up
   hook (/lib/netifd/warp-masque-up): the tunnel as the router interface
-  "masque" with a firewall zone of its own.
+  "masque" with a firewall zone of its own, and its LuCI protocol file
+  (protocol/masque.js) for Network -> Interfaces.
 - Registration ladder (from RR WARP Scanner): paths of this package, the
   account must carry its MASQUE device, the opera-proxy stage installs with
   apk on OpenWrt 25.12 and refreshes the package lists first.

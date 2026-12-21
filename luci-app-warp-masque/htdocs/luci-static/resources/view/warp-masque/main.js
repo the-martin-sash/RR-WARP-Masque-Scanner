@@ -20,7 +20,7 @@ var callConfBase  = rpc.declare({ object: OBJ, method: 'confBase' });
 var callVersion   = rpc.declare({ object: OBJ, method: 'version' });
 var callSettings  = rpc.declare({ object: OBJ, method: 'getSettings' });
 var callSave      = rpc.declare({ object: OBJ, method: 'saveOpts',
-	params: [ 'proto', 'sni', 'pq', 'ipv6', 'ipv6_pool', 'timeout', 'jobs', 'sample', 'port', 'tg', 'tun_ping' ] });
+	params: [ 'proto', 'sni', 'pq', 'ipv6', 'ipv6_pool', 'timeout', 'jobs', 'sample', 'port', 'tg', 'tun_ping', 'yt', 'sites' ] });
 var callScanStart = rpc.declare({ object: OBJ, method: 'scanStart' });
 var callScanStop  = rpc.declare({ object: OBJ, method: 'scanStop' });
 var callScanStat  = rpc.declare({ object: OBJ, method: 'scanStatus' });
@@ -100,6 +100,59 @@ function ms(v, good, ok) {
 	if (!v) return E('span', { style: 'color:#888' }, '—');
 	var col = v <= good ? '#16a34a' : (v <= ok ? '#ca8a04' : '#dc2626');
 	return E('span', { style: 'color:' + col + ';font-weight:600' }, v + ' мс');
+}
+
+// "https://Пример.рф/page, a.com" -> ["xn--e1afmkfd.xn--p1ai", "a.com"]: people
+// paste links, and the engine wants bare names.
+function parseSites(text) {
+	var out = [], bad = [];
+	String(text || '').split(/[\s,;]+/).forEach(function(x) {
+		if (!x) return;
+		var host = '';
+		try { host = new URL(/^[a-z][a-z0-9+.-]*:\/\//i.test(x) ? x.replace(/^[a-z][a-z0-9+.-]*:/i, 'https:') : 'https://' + x).host; } catch (e) {}
+		if (!/^[a-z0-9_-]+(\.[a-z0-9_-]+)+(:\d+)?$/.test(host)) bad.push(x);
+		else if (out.indexOf(host) < 0) out.push(host);
+	});
+	return { list: out, bad: bad };
+}
+
+var FAILS = { dns: 'имя не найдено через туннель', connect: 'нет соединения', tls: 'неверный сертификат',
+	http: 'соединение оборвано', timeout: 'нет ответа за отведённое время' };
+
+// One site cell: the time when it opened, else the refusal code or "нет".
+function siteCell(s) {
+	if (!s) return '—';
+	if (s.ok) return ms(s.rtt_ms || 1, 300, 800);
+	return E('span', { style: 'color:#dc2626;font-weight:600',
+		title: s.code ? 'Сайт ответил отказом (HTTP ' + s.code + '): возможно, он не пускает адреса WARP'
+			: (FAILS[s.fail] || 'не открылся') }, s.code ? 'код ' + s.code : 'нет');
+}
+
+function youtubeCell(y) {
+	if (!y) return '—';
+	if (y.ok) return ms(y.rtt_ms || 1, 300, 800);
+	var hosts = y.hosts || [];
+	var up = hosts.filter(function(h) { return h.ok; }).length;
+	return E('span', { style: 'color:' + (up ? '#ca8a04' : '#dc2626') + ';font-weight:600',
+		title: hosts.map(function(h) {
+			return h.host + ': ' + (h.ok ? 'открылся' : (h.code ? 'код ' + h.code : (FAILS[h.fail] || 'не открылся')));
+		}).join('\n') }, up ? 'частично' : 'нет');
+}
+
+// The endpoint the user picked, then up to two spares from the same scan. Other
+// addresses go first: another port of a dead address is rarely any better.
+function withSpares(first, list) {
+	var ip = function(ep) { return String(ep).replace(/:\d+$/, ''); };
+	var out = [ first ], ips = [ ip(first) ];
+	[ true, false ].forEach(function(newAddress) {
+		list.forEach(function(r) {
+			if (out.length >= 3 || r.torn || out.indexOf(r.endpoint) >= 0) return;
+			if (newAddress && ips.indexOf(ip(r.endpoint)) >= 0) return;
+			out.push(r.endpoint);
+			ips.push(ip(r.endpoint));
+		});
+	});
+	return out.join(',');
 }
 
 return view.extend({
@@ -264,21 +317,35 @@ return view.extend({
 		sec.appendChild(field('Только порт', port, '0 — все порты MASQUE.'));
 
 		var tg = checkbox('tg', s.tg, 'Проверять Telegram через туннель');
+		var yt = checkbox('yt', s.yt, 'Проверять YouTube через туннель');
 		var tp = checkbox('tun_ping', s.tun_ping, 'Измерять задержку и обрывы внутри туннеля');
-		sec.appendChild(field('Проверки', E('div', {}, [ tg.label, E('br'), tp.label ])));
+		sec.appendChild(field('Проверки', E('div', {}, [ tg.label, E('br'), yt.label, E('br'), tp.label ]),
+			'YouTube: сайт и сеть, откуда идёт видео. Показывает, что YouTube открывается, но не скорость видео.'));
+
+		var sites = E('input', { type: 'text', name: 'sites', 'class': 'cbi-input-text',
+			value: String(s.sites || '').split(',').join(', '), placeholder: 'example.com, example.org' });
+		sec.appendChild(field('Свои домены', sites,
+			'До трёх, через запятую: откроется ли сайт через туннель. Пусто — не проверять.'));
 
 		var syncProto = function() { sampleRow.style.display = proto.value === 'masque-h2' ? '' : 'none'; };
 		proto.addEventListener('change', syncProto);
 		syncProto();
 
 		this.form = { proto: proto, sni: sni, pq: pq.box, ipv6_pool: v6pool.box, timeout: timeout,
-			jobs: jobs, sample: sample, port: port, tg: tg.box, tun_ping: tp.box };
+			jobs: jobs, sample: sample, port: port, tg: tg.box, tun_ping: tp.box, yt: yt.box, sites: sites };
 		sec.addEventListener('change', function() { self.save(); });
 
 		var start = E('button', { 'class': 'btn cbi-button cbi-button-apply' }, 'Найти эндпоинты');
 		var stop = E('button', { 'class': 'btn cbi-button cbi-button-reset', style: 'margin-left:8px' }, 'Остановить');
 		stop.disabled = true;
 		start.addEventListener('click', function() {
+			var p = parseSites(sites.value);
+			if (p.bad.length || p.list.length > 3) {
+				ui.addNotification(null, E('p', {}, p.bad.length
+					? 'Это не похоже на домен: ' + p.bad.join(', ') : 'Своих доменов может быть не больше трёх.'), 'error');
+				return;
+			}
+			sites.value = p.list.join(', ');
 			self.save().then(function(r) {
 				if (r && r.error) { ui.addNotification(null, E('p', {}, r.error), 'error'); return; }
 				return callScanStart().then(function(r2) {
@@ -314,14 +381,16 @@ return view.extend({
 			sample: parseInt(f.sample.value, 10) || 25,
 			port: parseInt(f.port.value, 10) || 0,
 			tg: f.tg.checked,
-			tun_ping: f.tun_ping.checked
+			tun_ping: f.tun_ping.checked,
+			yt: f.yt.checked,
+			sites: parseSites(f.sites.value).list.slice(0, 3).join(',')
 		};
 	},
 
 	save: function() {
 		var v = this.formValues();
 		var ipv6 = this.ifV6 ? this.ifV6.checked : !!this.settings.ipv6;
-		return callSave(v.proto, v.sni, v.pq, ipv6, v.ipv6_pool, v.timeout, v.jobs, v.sample, v.port, v.tg, v.tun_ping);
+		return callSave(v.proto, v.sni, v.pq, ipv6, v.ipv6_pool, v.timeout, v.jobs, v.sample, v.port, v.tg, v.tun_ping, v.yt, v.sites);
 	},
 
 	pollScan: function() {
@@ -362,7 +431,7 @@ return view.extend({
 		var acts = E('div', { style: 'display:flex;gap:8px' });
 		if (list.length) {
 			var best = E('button', { 'class': 'btn cbi-button cbi-button-apply' }, 'Интерфейс с лучшим');
-			best.addEventListener('click', function() { self.apply(list[0].endpoint, h2); });
+			best.addEventListener('click', function() { self.apply(withSpares(list[0].endpoint, list), h2); });
 			acts.appendChild(best);
 		}
 		var clr = E('button', { 'class': 'btn cbi-button cbi-button-remove' }, 'Очистить');
@@ -376,7 +445,13 @@ return view.extend({
 		}
 		var t = E('table', { 'class': 'table' });
 		var hr = E('tr', { 'class': 'tr table-titles' });
-		['Эндпоинт', 'Узел', 'Пинг', 'В туннеле', 'Telegram', ''].forEach(function(x) {
+		// Columns only for the checks this scan ran.
+		var hasYt = list.some(function(r) { return r.youtube; });
+		var hosts = [];
+		list.forEach(function(r) {
+			(r.sites || []).forEach(function(x) { if (hosts.indexOf(x.host) < 0) hosts.push(x.host); });
+		});
+		['Эндпоинт', 'Узел', 'Пинг', 'В туннеле', 'Telegram'].concat(hasYt ? [ 'YouTube' ] : [], hosts, [ '' ]).forEach(function(x) {
 			hr.appendChild(E('th', { 'class': 'th' }, x));
 		});
 		t.appendChild(hr);
@@ -390,9 +465,14 @@ return view.extend({
 			tr.appendChild(E('td', { 'class': 'td' }, ms(r.ping_ms, 80, 150)));
 			tr.appendChild(E('td', { 'class': 'td' }, r.measured ? ms(r.tun_ping_ms, 80, 150) : '—'));
 			tr.appendChild(E('td', { 'class': 'td' }, r.tg_seen ? (r.tg_dcs || 0) + '/' + (r.tg_total || 5) : '—'));
+			if (hasYt) tr.appendChild(E('td', { 'class': 'td' }, youtubeCell(r.youtube)));
+			hosts.forEach(function(h) {
+				tr.appendChild(E('td', { 'class': 'td' },
+					siteCell((r.sites || []).filter(function(x) { return x.host === h; })[0])));
+			});
 			var td = E('td', { 'class': 'td', style: 'white-space:nowrap' });
 			var use = E('button', { 'class': 'btn cbi-button cbi-button-apply', style: 'font-size:12px' }, 'В интерфейс');
-			use.addEventListener('click', function() { self.apply(r.endpoint, h2); });
+			use.addEventListener('click', function() { self.apply(withSpares(r.endpoint, list), h2); });
 			var cp = E('button', { 'class': 'btn cbi-button', style: 'font-size:12px;margin-left:4px',
 				title: 'Конфиг для usque (usque socks -c config.json)' }, 'config.json');
 			cp.addEventListener('click', function() { copyText(usqueConf(self.confBase, r.endpoint, h2), cp); });
@@ -424,7 +504,8 @@ return view.extend({
 		var btns = E('div', { style: 'margin-top:8px;display:flex;gap:8px;flex-wrap:wrap' });
 		this.defBtn = E('button', { 'class': 'btn cbi-button cbi-button-apply' }, 'Создать со стандартным эндпоинтом');
 		this.defBtn.addEventListener('click', function() {
-			self.apply('162.159.198.1:443', self.form && self.form.proto.value === 'masque-h2');
+			var h2 = self.form && self.form.proto.value === 'masque-h2';
+			self.apply(h2 ? '162.159.198.2:443,162.159.198.1:443' : '162.159.198.1:443,162.159.198.2:443,162.159.199.1:443', h2);
 		});
 		this.downBtn = E('button', { 'class': 'btn cbi-button cbi-button-reset' }, 'Отключить');
 		this.downBtn.addEventListener('click', function() { callIfDown().then(function() { self.refreshIface(); }); });
@@ -457,7 +538,10 @@ return view.extend({
 				t.appendChild(tr);
 			};
 			row('Состояние', state);
-			row('Эндпоинт', (st.endpoint || '—') + ' (' + (st.transport === 'h2' ? 'HTTP/2' : 'HTTP/3') + ')');
+			var eps = String(st.endpoint || '').split(/[\s,]+/).filter(function(x) { return x; });
+			var cur = eps.indexOf(st.current) >= 0 ? st.current : eps[0];
+			row('Эндпоинт', (cur || '—') + ' (' + (st.transport === 'h2' ? 'HTTP/2' : 'HTTP/3') + ')');
+			if (eps.length > 1) row('Запасные', eps.filter(function(x) { return x !== cur; }).join(', '));
 			if (st.sni) row('SNI', st.sni);
 			row('Обмен ключами', st.pq ? 'пост-квантовый (X25519MLKEM768)' : 'P-256');
 			if (st.address) row('Адрес', st.address + (st.device ? ' на ' + st.device : '') + (st.ipv6 ? ' + IPv6' : ''));
@@ -473,8 +557,10 @@ return view.extend({
 		var self = this;
 		var v = this.form ? this.formValues() : { sni: '', pq: false };
 		var v6 = this.ifV6 ? this.ifV6.checked : false;
-		var what = endpoint + (h2 ? ' (HTTP/2)' : ' (HTTP/3)') + (v.sni ? ', SNI ' + v.sni : '') +
-			(v.pq ? ', пост-квантовый обмен ключами' : '') + (v6 ? ', с IPv6' : '');
+		var eps = endpoint.split(',');
+		var what = eps[0] + (h2 ? ' (HTTP/2)' : ' (HTTP/3)') + (v.sni ? ', SNI ' + v.sni : '') +
+			(v.pq ? ', пост-квантовый обмен ключами' : '') + (v6 ? ', с IPv6' : '') +
+			(eps.length > 1 ? ', запасные ' + eps.slice(1).join(' и ') : '');
 		if (!window.confirm('Создать или обновить интерфейс ' + IFACE + ': ' + what + '?')) return;
 		return callApply(endpoint, h2 ? 'h2' : 'h3', v.sni, v.pq, v6).then(function(r) {
 			if (!r || r.error) {

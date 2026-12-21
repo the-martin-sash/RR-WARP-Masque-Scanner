@@ -44,9 +44,13 @@ const DEFAULTS = {
 	port: 0,             // 0: every MASQUE port
 	tg: 1,
 	tun_ping: 1,
+	yt: 1,
+	sites: '',           // up to SITES_MAX names, comma separated
 };
 const SETTING_KEYS = ['proto', 'sni', 'pq', 'ipv6', 'ipv6_pool', 'timeout', 'jobs',
-	'sample', 'port', 'tg', 'tun_ping'];
+	'sample', 'port', 'tg', 'tun_ping', 'yt', 'sites'];
+const SITES_MAX = 3;
+const ENDPOINTS_MAX = 3;
 
 // ---------------------------------------------------------------- helpers --
 
@@ -72,6 +76,14 @@ function clamp(n, lo, hi) {
 function trim_or(v, dflt) {
 	const s = v == null ? '' : '' + v;
 	return length(trim(s)) ? trim(s) : dflt;
+}
+
+function split_list(v) {
+	const out = [];
+	const parts = split(replace(trim_or(v, ''), /[ \t\n]+/g, ','), ',');
+	for (let i = 0; i < length(parts); i++)
+		if (length(parts[i])) push(out, parts[i]);
+	return out;
 }
 
 function shellquote(s) {
@@ -237,6 +249,17 @@ function save_opts(req) {
 	if (a.port != null) m.port = clamp(to_int(a.port, 0), 0, 65535);
 	if (a.tg != null) m.tg = a.tg ? 1 : 0;
 	if (a.tun_ping != null) m.tun_ping = a.tun_ping ? 1 : 0;
+	if (a.yt != null) m.yt = a.yt ? 1 : 0;
+	if (a.sites != null) {
+		const list = split_list(a.sites);
+		if (length(list) > SITES_MAX) return { error: 'too many sites: at most ' + SITES_MAX };
+		let joined = '';
+		for (let i = 0; i < length(list); i++) {
+			if (!match(list[i], /^[A-Za-z0-9_-]+(\.[A-Za-z0-9_-]+)+(:[0-9]+)?$/)) return { error: 'bad site: ' + list[i] };
+			joined += (i ? ',' : '') + list[i];
+		}
+		m.sites = joined;
+	}
 	const body =
 		'{"proto":"' + json_escape(m.proto) + '"' +
 		',"sni":"' + json_escape(m.sni) + '"' +
@@ -249,6 +272,8 @@ function save_opts(req) {
 		',"port":' + m.port +
 		',"tg":' + m.tg +
 		',"tun_ping":' + m.tun_ping +
+		',"yt":' + m.yt +
+		',"sites":"' + json_escape(m.sites) + '"' +
 		'}';
 	try { writefile(SETTINGS, body); } catch (e) { return { error: 'cannot write settings: ' + e }; }
 	return { saved: true, settings: get_settings() };
@@ -281,6 +306,8 @@ function scan_start() {
 	if (s.ipv6_pool) cmd += ' -6';
 	if (s.tun_ping) cmd += ' -P';
 	if (s.tg) cmd += ' --tg';
+	if (s.yt) cmd += ' --youtube';
+	if (length(s.sites)) cmd += ' --site ' + shellquote(s.sites);
 	if (length(s.sni)) cmd += ' --masque-sni ' + shellquote(s.sni);
 	if (s.pq) cmd += ' --masque-pq';
 	cmd += ' > ' + RESULT + ' 2>> ' + LOG;
@@ -407,10 +434,16 @@ function ensure_zone() {
 
 function iface_apply(req) {
 	const a = req.args ?? {};
-	const endpoint = trim_or(a.endpoint, DEFAULT_ENDPOINT);
+	const endpoints = split_list(trim_or(a.endpoint, DEFAULT_ENDPOINT));
 	const transport = (a.transport == 'h2' || a.transport == 'masque-h2') ? 'h2' : 'h3';
 	const sni = trim_or(a.sni, '');
-	if (!valid_endpoint(endpoint)) return { error: 'bad endpoint: ' + endpoint };
+	// The first one is used, the rest are spares the tunnel moves on to.
+	let endpoint = '';
+	for (let n = 0; n < length(endpoints) && n < ENDPOINTS_MAX; n++) {
+		if (!valid_endpoint(endpoints[n])) return { error: 'bad endpoint: ' + endpoints[n] };
+		endpoint += (n ? ',' : '') + endpoints[n];
+	}
+	if (!length(endpoint)) return { error: 'no endpoint given' };
 	if (match(sni, /[^A-Za-z0-9.-]/)) return { error: 'bad SNI: ' + sni };
 	if (!masque_device()) return { error: 'no WARP account with a MASQUE device - register first' };
 	if (!file_exists(PROTO_SCRIPT)) return { error: 'netifd handler missing: ' + PROTO_SCRIPT };
@@ -460,10 +493,14 @@ function iface_status() {
 	let addr = '';
 	if (st && type(st['ipv4-address']) == 'array' && length(st['ipv4-address']))
 		addr = st['ipv4-address'][0].address ?? '';
+	// With spares configured, the one in use is in the tunnel's log.
+	const current = (st && st.up)
+		? command("logread -e 'masque' 2>/dev/null | sed -n 's/.*Connected to MASQUE server \\([^ ]*\\).*/\\1/p' | tail -n 1") : '';
 	return {
 		configured: true,
 		interface: IFACE,
 		endpoint: command('uci -q get ' + i + '.endpoint'),
+		current,
 		transport: command('uci -q get ' + i + '.transport') || 'h3',
 		sni: command('uci -q get ' + i + '.sni'),
 		pq: command('uci -q get ' + i + '.pq') == '1',
@@ -507,7 +544,7 @@ const methods = {
 	getSettings: { call: function() { return get_settings(); } },
 	saveOpts: {
 		args: { proto: '', sni: '', pq: false, ipv6: false, ipv6_pool: false, timeout: 0,
-			jobs: 0, sample: 0, port: 0, tg: false, tun_ping: false },
+			jobs: 0, sample: 0, port: 0, tg: false, tun_ping: false, yt: false, sites: '' },
 		call: function(req) { return save_opts(req); }
 	},
 	scanStart: { call: function() { return scan_start(); } },

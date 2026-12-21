@@ -290,6 +290,8 @@ if [ "$(uci -q get network.masque.proto)" = masque ] && [ "$(uci -q get network.
 fi
 exit 0
 EOF
+	# apk runs neither of these two on an upgrade, only the -upgrade pair: without
+	# it the old engine would keep the tunnel until the next reboot.
 	cat > "$SCRIPTS/pre-deinstall" <<'EOF'
 #!/bin/sh
 ifdown masque 2>/dev/null
@@ -298,7 +300,9 @@ killall warp-masque 2>/dev/null
 rm -f /tmp/warp-masque-state/pid /tmp/warp-masque-state/progress
 exit 0
 EOF
-	chmod 755 "$SCRIPTS/post-install" "$SCRIPTS/pre-deinstall"
+	cp "$SCRIPTS/post-install" "$SCRIPTS/post-upgrade"
+	cp "$SCRIPTS/pre-deinstall" "$SCRIPTS/pre-upgrade"
+	chmod 755 "$SCRIPTS"/*
 
 	"$APK_BIN" mkpkg \
 		--info "name:${PKG_NAME}" \
@@ -315,6 +319,8 @@ EOF
 		--info "depends:kmod-tun" \
 		--script "post-install:$SCRIPTS/post-install" \
 		--script "pre-deinstall:$SCRIPTS/pre-deinstall" \
+		--script "pre-upgrade:$SCRIPTS/pre-upgrade" \
+		--script "post-upgrade:$SCRIPTS/post-upgrade" \
 		--files "$WORK/pkg" \
 		--output "$OUT"
 	echo "BUILT: $OUT"

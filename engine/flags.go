@@ -65,6 +65,9 @@ type options struct {
 	speedTop     int
 	tg           bool
 	tgOnly       bool
+	youtube      bool
+	siteList     string
+	sites        []string
 	jsonOut      bool
 	progressFile string
 	genJunk      bool
@@ -104,6 +107,8 @@ var (
 		{"", "speed", "", "add the SPEED column: after the scan, download-test every endpoint the tables pick, one at a time (slow, and it does not change the ranking)"},
 		{"", "speed-top", "N", "-speed measures only this many endpoints, taken from the top of the table order; 0 measures every endpoint the tables pick"},
 		{"", "tg", "", "add the TG column: dial Telegram's MTProto data centres through each tunnel and report the round-trip to the nearest one, or \"blocked\" when none answer; endpoints that reach Telegram then rank above those that do not"},
+		{"", "youtube", "", "check through each tunnel that YouTube answers: the site and the network its video comes from; endpoints that pass rank above those that do not"},
+		{"", "site", "HOST[,HOST...]", fmt.Sprintf("check through each tunnel that these sites answer over HTTPS (up to %d names)", siteMax)},
 		{"", "tg-only", "", "keep only endpoints that reached Telegram (implies -tg)"},
 		{"n", "sample", "N", "addresses to sample per subnet"},
 		{"f", "full", "", "scan all 256 addresses per subnet (overrides -sample)"},
@@ -288,6 +293,8 @@ func setupScanFlags(fs *flag.FlagSet, o *options) {
 	fs.IntVar(&o.speedTop, "speed-top", 0, "")
 	fs.BoolVar(&o.tg, "tg", false, "")
 	fs.BoolVar(&o.tgOnly, "tg-only", false, "")
+	fs.BoolVar(&o.youtube, "youtube", false, "")
+	fs.StringVar(&o.siteList, "site", "", "")
 	fs.BoolVar(&o.jsonOut, "json", false, "")
 	fs.StringVar(&o.progressFile, "progress", "", "")
 	boolFlag(fs, &o.full, "f", "full")
@@ -423,6 +430,12 @@ func applyCommonFlags(fs *flag.FlagSet, o *options) {
 	if o.tgOnly {
 		o.tg = true
 	}
+	sites, err := parseSites(o.siteList)
+	if err != nil {
+		fmt.Fprintln(os.Stderr, err)
+		os.Exit(2)
+	}
+	o.sites = sites
 	if o.genJunk {
 		if o.proto != protoAWG {
 			fmt.Fprintln(os.Stderr, "-gen-junk needs AmneziaWG: use -proto awg")

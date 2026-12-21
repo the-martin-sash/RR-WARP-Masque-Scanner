@@ -59,6 +59,8 @@ type endpointResult struct {
 	tgDCs    uint8         // mask of telegramDCs that answered through the tunnel
 	tgOK     bool          // every Telegram DC answered (tgDCs == allDCs)
 	tgSeen   bool          // -tg ran here, which tells "blocked" apart from "not checked"
+	youtube  []siteResult  // one per youtubeTargets entry, nil without -youtube
+	sites    []siteResult  // one per -site name
 	measured bool          // tunPing/loss were sampled (-tun-ping)
 	ok       bool
 	durable  bool
@@ -278,6 +280,10 @@ func lessByLossRTT(a, b endpointResult) bool {
 	}
 	if tgSort && a.tgOK && a.tg != b.tg {
 		return a.tg < b.tg
+	}
+	// The same for -youtube and -site: more of what was asked for opens, higher.
+	if pa, pb := a.sitesPassed(), b.sitesPassed(); pa != pb {
+		return pa > pb
 	}
 	if bestBy == bestKeySpeed && a.speed != b.speed {
 		return a.speed > b.speed // unmeasured is 0, so it sinks

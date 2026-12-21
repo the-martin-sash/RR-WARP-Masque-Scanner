@@ -56,10 +56,12 @@ jobs:
         run: |
           set -e
           # The page: every view module must parse.
-          for f in luci-app-warp-masque/htdocs/luci-static/resources/view/warp-masque/*.js; do
+          for f in luci-app-warp-masque/htdocs/luci-static/resources/view/warp-masque/*.js \
+                   luci-app-warp-masque/htdocs/luci-static/resources/protocol/*.js; do
             node -e "new Function(require('fs').readFileSync('$f','utf8').replace(/^'(use strict|require [^']*)';\$/mg,''))" \
               || { echo "JS syntax error in $f"; exit 1; }
           done
+          node tools/ci/luci-test.js
           # The backend: compile it with ucode, the interpreter rpcd runs it on.
           git clone -q --depth 1 https://github.com/jow-/ucode.git /tmp/ucode
           cmake -S /tmp/ucode -B /tmp/ucode/build -DCMAKE_BUILD_TYPE=Release \
@@ -127,6 +129,7 @@ jobs:
                    ./usr/share/rpcd/acl.d/luci-app-warp-masque.json \
                    ./usr/share/luci/menu.d/warp-masque.json \
                    ./www/luci-static/resources/view/warp-masque/main.js \
+                   ./www/luci-static/resources/protocol/masque.js \
                    ./lib/netifd/proto/masque.sh ./lib/netifd/warp-masque-up \
                    ./usr/share/licenses/luci-app-warp-masque/NOTICE; do
             grep -qxF "$f" /tmp/ipk/files || { echo "missing in ipk: $f"; exit 1; }
@@ -202,13 +205,22 @@ jobs:
         if: always()
         run: rm -f rr/*.part
 
-      - name: OpenWrt ${{ matrix.openwrt }} - install, register, scan, interface
+      # The upgrade test starts from a build people really have installed.
+      - name: Fetch the published 0.1.0-r1
+        run: |
+          mkdir -p old
+          for f in luci-app-warp-masque_0.1.0-r1_all.ipk luci-app-warp-masque-0.1.0-r1.apk; do
+            curl -fsSL --retry 4 --retry-all-errors -o "old/$f" \
+              "https://github.com/${{ github.repository }}/releases/download/test-10/$f"
+          done
+
+      - name: OpenWrt ${{ matrix.openwrt }} - install, register, scan, interface, upgrade
         run: |
           mkdir -p rr
           docker run --rm --privileged --device /dev/net/tun \
-            -v "$PWD/packages:/pkgs:ro" -v "$PWD/tools/ci:/ci:ro" -v "$PWD/rr:/rr:ro" \
+            -v "$PWD/packages:/pkgs:ro" -v "$PWD/tools/ci:/ci:ro" -v "$PWD/rr:/rr:ro" -v "$PWD/old:/old:ro" \
             "${{ steps.image.outputs.ref }}" \
-            /bin/sh /ci/router-test.sh /pkgs /rr
+            /bin/sh /ci/router-test.sh /pkgs /rr /old
 
   test-release:
     needs: [ build, router-test ]

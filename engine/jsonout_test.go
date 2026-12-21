@@ -191,3 +191,36 @@ func TestJSONReflectsPartialTelegram(t *testing.T) {
 		t.Errorf("tg_working = %d, want 0 for a partial endpoint", rep.TGOK)
 	}
 }
+
+// The page calls the first row the best one, so the order is part of the contract.
+func TestJSONFromPhaseRanksBestFirst(t *testing.T) {
+	mk := func(ep string, ping time.Duration, torn bool, code int) endpointResult {
+		return endpointResult{
+			ok: true, durable: !torn, endpoint: ep, ip: netip.MustParseAddr("1.2.3.4"),
+			tunPing: ping * time.Millisecond, measured: true,
+			youtube: []siteResult{{host: "www.youtube.com", code: 204, rtt: 90 * time.Millisecond}, {host: "redirector.googlevideo.com", code: code}},
+			sites:   []siteResult{{host: "example.com", fail: "dns"}},
+		}
+	}
+	rep := jsonFromPhase(phaseResult{results: []endpointResult{
+		mk("torn", 1, true, 204), mk("no-youtube", 2, false, 403), mk("slow", 80, false, 204), mk("fast", 40, false, 204),
+	}})
+	for i, want := range []string{"fast", "slow", "no-youtube", "torn"} {
+		if rep.Endpoints[i].Endpoint != want {
+			t.Errorf("row %d = %s, want %s", i, rep.Endpoints[i].Endpoint, want)
+		}
+	}
+	e := rep.Endpoints[0]
+	if e.YouTube == nil || !e.YouTube.OK || e.YouTube.RTTMs != 90 {
+		t.Errorf("youtube = %+v", e.YouTube)
+	}
+	if len(e.Sites) != 1 || e.Sites[0].OK || e.Sites[0].Fail != "dns" {
+		t.Errorf("sites = %+v", e.Sites)
+	}
+	if rep.Endpoints[2].YouTube.OK {
+		t.Error("a refused video host counts as a pass")
+	}
+	if plain := jsonFromPhase(phaseResult{results: []endpointResult{{ok: true}}}); plain.Endpoints[0].YouTube != nil || plain.Endpoints[0].Sites != nil {
+		t.Error("checks that did not run must stay out of the report")
+	}
+}

@@ -613,6 +613,11 @@ func runScan(ctx context.Context, opts options, run protoRun, ips []netip.Addr, 
 				r.tg, r.tgDCs = tn.stack().telegramRTT(ctx, timeout)
 				r.tgOK = r.tgDCs == allDCs
 			}
+			// Same tunnel, same endpoint. All sites at once: one that hangs costs
+			// its own timeout, not the sum of them.
+			if opts.youtube || len(opts.sites) > 0 {
+				r.checkSites(ctx, tn.stack(), opts, timeout)
+			}
 			// Host ICMP measures the direct path, which a nested run does not take;
 			// from inside the outer tunnel the same echo walks the real one.
 			if outer == nil {

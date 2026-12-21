@@ -5,10 +5,13 @@
 # backend, scans MASQUE, brings the "masque" interface up through netifd and
 # checks that traffic bound to it comes out of WARP.
 #
-#   router-test.sh /pkgs [/rr]
+#   router-test.sh /pkgs [/rr [/old]]
+#
+# /old holds a published older build: the test goes back to it and upgrades again.
 set -u
 PKGS="${1:-/pkgs}"
 RR="${2:-}"
+OLD="${3:-}"
 FAILED=0
 fail() { echo "FAIL: $*"; FAILED=1; }
 step() { echo; echo "=== $*"; }
@@ -55,7 +58,7 @@ else
 fi
 for f in /usr/bin/warp-masque /usr/bin/warp-masque-register.sh /usr/share/rpcd/ucode/luci.warpmasque \
 	/lib/netifd/proto/masque.sh /lib/netifd/warp-masque-up /usr/share/luci/menu.d/warp-masque.json \
-	/www/luci-static/resources/view/warp-masque/main.js /usr/share/licenses/luci-app-warp-masque/NOTICE; do
+	/www/luci-static/resources/view/warp-masque/main.js /www/luci-static/resources/protocol/masque.js /usr/share/licenses/luci-app-warp-masque/NOTICE; do
 	[ -e "$f" ] || fail "not installed: $f"
 done
 [ -x /lib/netifd/proto/masque.sh ] || fail "masque.sh is not executable"
@@ -124,14 +127,23 @@ scan() {
 }
 
 step "scan over HTTP/3 through the backend"
-scan h3 '{"proto":"masque","sni":"","pq":false,"ipv6":false,"ipv6_pool":false,"timeout":5,"jobs":8,"sample":2,"port":0,"tg":false,"tun_ping":true}'
+scan h3 '{"proto":"masque","sni":"","pq":false,"ipv6":false,"ipv6_pool":false,"timeout":5,"jobs":8,"sample":2,"port":0,"tg":false,"tun_ping":true,"yt":true,"sites":"example.com,no-such-name.invalid"}'
 grep -q '"proto": "masque"' /tmp/result.json || fail "h3: the result does not name the protocol"
+sed -n '/"youtube": {/,/^\t*}/p' /tmp/result.json | head -n 40
+# YouTube may turn a datacenter's WARP exit away, so only an answer is required.
+grep -A 5 '"host": "www.youtube.com"' /tmp/result.json | grep -qE '"code": [1-9]' || fail "h3: no answer from YouTube through any endpoint"
+grep -A 5 '"host": "redirector.googlevideo.com"' /tmp/result.json | grep -qE '"code": [1-9]' || fail "h3: no answer from googlevideo through any endpoint"
+grep -A 5 '"host": "example.com"' /tmp/result.json | grep -q '"code": 200' || fail "h3: example.com did not open through any endpoint"
+grep -A 5 '"host": "no-such-name.invalid"' /tmp/result.json | grep -q '"ok": true' && fail "h3: a name that does not exist passed the check"
+ubus call $OBJ saveOpts '{"sites":"a.com;reboot"}' | grep -q '"error"' || fail "a bad site name was saved"
+ubus call $OBJ saveOpts '{"sites":"a.ru,b.ru,c.ru,d.ru"}' | grep -q '"error"' || fail "four sites were saved"
 best=$(sed -n 's/^ *"endpoint": "\(.*\)",*/\1/p' /tmp/result.json | head -n 1)
 [ -n "$best" ] || best=162.159.198.1:443
 echo "best: $best"
 
 step "scan over HTTP/2 through the backend (2 addresses per /24, port 443)"
-scan h2 '{"proto":"masque-h2","sni":"","pq":false,"ipv6":false,"ipv6_pool":false,"timeout":5,"jobs":8,"sample":2,"port":443,"tg":false,"tun_ping":true}'
+scan h2 '{"proto":"masque-h2","sni":"","pq":false,"ipv6":false,"ipv6_pool":false,"timeout":5,"jobs":8,"sample":2,"port":443,"tg":false,"tun_ping":true,"yt":false,"sites":""}'
+grep -q '"youtube"' /tmp/result.json && fail "h2: YouTube was checked though it is off"
 grep -q '"proto": "masque-h2"' /tmp/result.json || fail "h2: the result does not name the protocol"
 
 wait_log() {
@@ -196,6 +208,34 @@ wait_log '(P-256 key exchange)' "$m" 150 || fail "fallback: no P-256 connection"
 tail -n +"$((m + 1))" /tmp/netifd.log | grep -q 'falling back to P-256 for this session' \
 	|| fail "fallback: no switch to P-256 in the log"
 check_iface fallback
+
+step "a dead endpoint: the tunnel moves on to the spare"
+m=$(mark)
+ubus call $OBJ ifaceApply "{\"endpoint\":\"192.0.2.1:443,$best\",\"transport\":\"h3\",\"sni\":\"\",\"pq\":false,\"ipv6\":false}"
+[ "$(uci -q get network.masque.endpoint)" = "192.0.2.1:443,$best" ] || fail "spare: the list was not saved"
+wait_log "Connected to MASQUE server $best" "$m" 90 || fail "spare: no connection through the second endpoint"
+check_iface spare
+
+if [ -n "$OLD" ]; then
+	step "upgrade from $(ls "$OLD" | head -n 1) with the interface up"
+	put() {
+		if [ "$PM" = apk ]; then apk add --allow-untrusted "$1"/luci-app-warp-masque-*.apk
+		else opkg install --force-downgrade "$1"/luci-app-warp-masque_*.ipk; fi 2>&1 | tail -n 4
+	}
+	put "$OLD"
+	/usr/bin/warp-masque version | grep -q '0\.1\.0' || fail "upgrade: the old build did not install"
+	sleep 5
+	ifup masque
+	check_iface "old build"
+	before=$(pidof warp-masque)
+	put "$PKGS"
+	/usr/bin/warp-masque version | grep -q '0\.1\.0' && fail "upgrade: the old engine is still installed"
+	sleep 5
+	check_iface upgraded
+	after=$(pidof warp-masque)
+	echo "engine pid: $before -> $after"
+	[ -n "$after" ] && [ "$before" != "$after" ] || fail "upgrade: the old engine still runs the tunnel"
+fi
 
 step "switch it off"
 ubus call $OBJ ifaceDown

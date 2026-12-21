@@ -3,6 +3,7 @@ package main
 import (
 	"encoding/json"
 	"io"
+	"sort"
 	"time"
 )
 
@@ -31,6 +32,42 @@ type jsonEndpoint struct {
 	TGDCs         int     `json:"tg_dcs"`
 	TGTotal       int     `json:"tg_total"`
 	Measured      bool    `json:"measured"`
+	// MASQUE fork: -youtube and -site. Absent when the check did not run.
+	YouTube *jsonYouTube `json:"youtube,omitempty"`
+	Sites   []jsonSite   `json:"sites,omitempty"`
+}
+
+type jsonSite struct {
+	Host  string `json:"host"`
+	OK    bool   `json:"ok"`
+	Code  int    `json:"code"`
+	RTTMs int64  `json:"rtt_ms"`
+	Fail  string `json:"fail,omitempty"`
+}
+
+type jsonYouTube struct {
+	OK    bool       `json:"ok"`
+	RTTMs int64      `json:"rtt_ms"` // the slower of the two
+	Hosts []jsonSite `json:"hosts"`
+}
+
+func jsonSites(rs []siteResult) []jsonSite {
+	var out []jsonSite
+	for _, r := range rs {
+		out = append(out, jsonSite{r.host, r.ok(), r.code, ms(r.rtt), r.fail})
+	}
+	return out
+}
+
+func jsonYouTubeOf(rs []siteResult) *jsonYouTube {
+	if len(rs) == 0 {
+		return nil
+	}
+	y := &jsonYouTube{OK: allSitesOK(rs), Hosts: jsonSites(rs)}
+	for _, r := range rs {
+		y.RTTMs = max(y.RTTMs, ms(r.rtt))
+	}
+	return y
 }
 
 type jsonReport struct {
@@ -54,7 +91,17 @@ func jsonFromPhase(ph phaseResult) jsonReport {
 	if len(telegramDCs) > 0 {
 		rep.TGTotal = len(telegramDCs)
 	}
-	for _, r := range ph.results {
+	// MASQUE fork: best first. The page marks the first row as the best one and
+	// takes the interface's endpoints from the top; the results themselves come
+	// in the order the addresses were probed.
+	sorted := append([]endpointResult(nil), ph.results...)
+	sort.SliceStable(sorted, func(i, j int) bool {
+		if sorted[i].durable != sorted[j].durable {
+			return sorted[i].durable
+		}
+		return lessByLossRTT(sorted[i], sorted[j])
+	})
+	for _, r := range sorted {
 		if !r.ok {
 			continue
 		}
@@ -79,6 +126,8 @@ func jsonFromPhase(ph phaseResult) jsonReport {
 			TGDCs:         popcount8(r.tgDCs),
 			TGTotal:       len(telegramDCs),
 			Measured:      r.measured,
+			YouTube:       jsonYouTubeOf(r.youtube),
+			Sites:         jsonSites(r.sites),
 		}
 		if e.TGOK {
 			rep.TGOK++
