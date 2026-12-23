@@ -291,8 +291,8 @@ func doJSONAs(ctx context.Context, client *http.Client, method, urlStr, token, u
 	return respBody, nil
 }
 
-func apiReachable(client *http.Client) bool {
-	ctx, cancel := context.WithTimeout(context.Background(), apiReachTimeout)
+func apiReachable(client *http.Client, timeout time.Duration) bool {
+	ctx, cancel := context.WithTimeout(context.Background(), timeout)
 	defer cancel()
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, apiReachURL, nil)
 	if err != nil {
@@ -433,9 +433,24 @@ func obtainAccount(ctx context.Context, o options, ips []netip.Addr, timeout tim
 	}
 
 	fmt.Fprintln(os.Stderr, errPal.dim("Checking Cloudflare API availability..."))
-	direct := &http.Client{Timeout: registerTimeout, Transport: regTransport(nil)}
-	if apiReachable(direct) {
-		return mintAccount(ctx, direct, existing)
+	if a, done, err := mintDirect(directAPIRoutes(), existing,
+		func(r apiRoute) bool {
+			ok := apiReachable(r.client, r.reach)
+			state := "no answer"
+			if ok {
+				state = "answers"
+			}
+			fmt.Fprintln(os.Stderr, errPal.dim(fmt.Sprintf("  %s: %s", r.host, state)))
+			return ok
+		},
+		func(r apiRoute, existing account) (account, error) {
+			a, err := mintAccount(ctx, r.client, existing)
+			if err != nil {
+				fmt.Fprintln(os.Stderr, errPal.fail(fmt.Sprintf("  %s: %v", r.host, err)))
+			}
+			return a, err
+		}); done {
+		return a, err
 	}
 
 	fmt.Fprintf(os.Stderr, "\n%s\n\n", errPal.fail("API unreachable directly"))

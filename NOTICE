@@ -24,6 +24,8 @@ Changes made (Apache-2.0, section 4b). Code comments that start with
   post-quantum one); the JSON report names the protocol of the run;
   registration can skip the outer device (-no-outer); no update check against
   the warpscout releases.
+- engine: direct registration tries api.devices.cloudflare.com, the API name of
+  Cloudflare's current client, before api.cloudflareclient.com.
 - engine: new "tunnel" command - one WARP MASQUE connection behind a kernel
   TUN device, with reconnects, endpoint rotation and a fall back from the
   post-quantum key exchange to P-256 when the former does not connect.
