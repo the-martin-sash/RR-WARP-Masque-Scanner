@@ -24,9 +24,10 @@ var apiDevicesAddrs = []string{
 }
 
 const (
-	// One address of apiHostDevices gets this long to accept the connection.
-	apiPinnedDialTimeout = 2 * time.Second
-	// Both IPv4 addresses, DNS and the TLS handshake have to fit.
+	// The next address of apiHostDevices is dialed after this long without
+	// waiting for the previous one to give up, or at once when that one fails.
+	apiPinnedDialStep = 300 * time.Millisecond
+	// Every address, DNS and the TLS handshake have to fit.
 	apiDevicesReachTimeout = 8 * time.Second
 )
 
@@ -42,7 +43,7 @@ type apiRoute struct {
 // directAPIRoutes lists the direct ways in the order they are tried.
 func directAPIRoutes() []apiRoute {
 	devices := regTransport(nil)
-	devices.DialContext = pinnedDial(devices.DialContext, apiHostDevices, apiDevicesAddrs)
+	devices.DialContext = pinnedDial(devices.DialContext, apiHostDevices, apiDevicesAddrs, apiPinnedDialStep)
 	return []apiRoute{
 		{apiHostDevices, &http.Client{
 			Timeout:   registerTimeout,
@@ -68,32 +69,77 @@ func (t apiHostTripper) RoundTrip(req *http.Request) (*http.Response, error) {
 	return t.rt.RoundTrip(r)
 }
 
-// pinnedDial tries the known addresses of host first and its DNS name last.
+// pinnedDial tries the known addresses of host first and its DNS name last,
+// each a step after the one before, and takes the first connection made: an
+// address that silently drops packets must not use up the time of the rest.
 // Other hosts are dialed as usual.
-func pinnedDial(dial apiDialFunc, host string, addrs []string) apiDialFunc {
+func pinnedDial(dial apiDialFunc, host string, addrs []string, step time.Duration) apiDialFunc {
 	return func(ctx context.Context, network, addr string) (net.Conn, error) {
 		name, port, err := net.SplitHostPort(addr)
 		if err != nil || name != host {
 			return dial(ctx, network, addr)
 		}
-		var errs []error
+		targets := make([]string, 0, len(addrs)+1)
 		for _, ip := range addrs {
-			dctx, cancel := context.WithTimeout(ctx, apiPinnedDialTimeout)
-			c, err := dial(dctx, network, net.JoinHostPort(ip, port))
-			cancel()
-			if err == nil {
-				return c, nil
-			}
-			errs = append(errs, err)
-			if ctx.Err() != nil {
-				return nil, errors.Join(errs...)
+			targets = append(targets, net.JoinHostPort(ip, port))
+		}
+		targets = append(targets, addr)
+
+		type dialed struct {
+			conn net.Conn
+			err  error
+		}
+		dctx, cancel := context.WithCancel(ctx)
+		defer cancel()
+		// Room for every answer, so no dial is left waiting for a reader.
+		results := make(chan dialed, len(targets))
+		started, pending := 0, 0
+		start := func() {
+			target := targets[started]
+			started++
+			pending++
+			go func() {
+				c, err := dial(dctx, network, target)
+				results <- dialed{c, err}
+			}()
+		}
+		// Connections that come in after the first one are not needed.
+		closeRest := func(n int) {
+			for ; n > 0; n-- {
+				if r := <-results; r.conn != nil {
+					r.conn.Close()
+				}
 			}
 		}
-		c, err := dial(ctx, network, addr)
-		if err != nil {
-			return nil, errors.Join(append(errs, err)...)
+
+		start()
+		timer := time.NewTimer(step)
+		defer timer.Stop()
+		var errs []error
+		for pending > 0 {
+			select {
+			case r := <-results:
+				pending--
+				if r.err == nil {
+					go closeRest(pending)
+					return r.conn, nil
+				}
+				errs = append(errs, r.err)
+				if started < len(targets) {
+					start()
+					timer.Reset(step)
+				}
+			case <-timer.C:
+				if started < len(targets) {
+					start()
+					timer.Reset(step)
+				}
+			case <-ctx.Done():
+				go closeRest(pending)
+				return nil, errors.Join(append(errs, ctx.Err())...)
+			}
 		}
-		return c, nil
+		return nil, errors.Join(errs...)
 	}
 }
 
