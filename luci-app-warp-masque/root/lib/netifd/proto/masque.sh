@@ -45,7 +45,11 @@ proto_masque_setup() {
 	json_get_vars account endpoint transport sni mtu ipv6 defaultroute pq
 
 	[ -n "$account" ] || account="$WM_ACCOUNT"
-	[ -n "$endpoint" ] || endpoint="162.159.198.1:443"
+	# Over HTTP/2 the .1 addresses do not take MASQUE, the .2 ones do.
+	if [ -z "$endpoint" ]; then
+		if [ "$transport" = "h2" ]; then endpoint="162.159.198.2:443,162.159.199.2:443"
+		else endpoint="162.159.198.1:443"; fi
+	fi
 	[ -n "$mtu" ] || mtu=1280
 
 	if [ ! -x "$WM_BIN" ]; then

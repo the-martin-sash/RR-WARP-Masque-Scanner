@@ -505,7 +505,7 @@ return view.extend({
 		this.defBtn = E('button', { 'class': 'btn cbi-button cbi-button-apply' }, 'Создать со стандартным эндпоинтом');
 		this.defBtn.addEventListener('click', function() {
 			var h2 = self.form && self.form.proto.value === 'masque-h2';
-			self.apply(h2 ? '162.159.198.2:443,162.159.198.1:443' : '162.159.198.1:443,162.159.198.2:443,162.159.199.1:443', h2);
+			self.apply(h2 ? '162.159.198.2:443,162.159.199.2:443' : '162.159.198.1:443,162.159.198.2:443,162.159.199.1:443', h2);
 		});
 		this.downBtn = E('button', { 'class': 'btn cbi-button cbi-button-reset' }, 'Отключить');
 		this.downBtn.addEventListener('click', function() { callIfDown().then(function() { self.refreshIface(); }); });

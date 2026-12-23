@@ -31,6 +31,8 @@ const IFACE = 'masque';
 const ZONE = 'masque';
 const PROTO_SCRIPT = '/lib/netifd/proto/masque.sh';
 const DEFAULT_ENDPOINT = '162.159.198.1:443';
+// Over HTTP/2 the .1 addresses do not take MASQUE, the .2 ones do.
+const DEFAULT_ENDPOINT_H2 = '162.159.198.2:443,162.159.199.2:443';
 
 const DEFAULTS = {
 	proto: 'masque',     // masque (HTTP/3) or masque-h2 (HTTP/2)
@@ -434,8 +436,8 @@ function ensure_zone() {
 
 function iface_apply(req) {
 	const a = req.args ?? {};
-	const endpoints = split_list(trim_or(a.endpoint, DEFAULT_ENDPOINT));
 	const transport = (a.transport == 'h2' || a.transport == 'masque-h2') ? 'h2' : 'h3';
+	const endpoints = split_list(trim_or(a.endpoint, transport == 'h2' ? DEFAULT_ENDPOINT_H2 : DEFAULT_ENDPOINT));
 	const sni = trim_or(a.sni, '');
 	// The first one is used, the rest are spares the tunnel moves on to.
 	let endpoint = '';

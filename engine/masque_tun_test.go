@@ -26,11 +26,15 @@ func testMasqueAccount(t *testing.T) masqueAccount {
 }
 
 func TestTunEndpoints(t *testing.T) {
-	got, err := tunEndpoints("")
+	got, err := tunEndpoints("", false)
 	if err != nil || !slices.Equal(got, []string{defaultTunEndpoint}) {
 		t.Fatalf("empty spec = %v, %v; want the default endpoint", got, err)
 	}
-	got, err = tunEndpoints("162.159.198.1:443, 162.159.199.2:8443,[2606:4700:103::1]:443")
+	got, err = tunEndpoints(" ", true)
+	if err != nil || !slices.Equal(got, []string{"162.159.198.2:443", "162.159.199.2:443"}) {
+		t.Fatalf("empty spec over HTTP/2 = %v, %v; want the .2 addresses", got, err)
+	}
+	got, err = tunEndpoints("162.159.198.1:443, 162.159.199.2:8443,[2606:4700:103::1]:443", false)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -39,7 +43,7 @@ func TestTunEndpoints(t *testing.T) {
 		t.Fatalf("got %v, want %v", got, want)
 	}
 	for _, bad := range []string{"162.159.198.1", "example.com:443", "162.159.198.1:0", "162.159.198.1:70000"} {
-		if _, err := tunEndpoints(bad); err == nil {
+		if _, err := tunEndpoints(bad, false); err == nil {
 			t.Errorf("tunEndpoints(%q) accepted a bad endpoint", bad)
 		}
 	}

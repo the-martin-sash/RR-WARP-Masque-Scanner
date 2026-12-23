@@ -75,6 +75,13 @@ return network.registerProtocol('masque', {
 		o.default = 'h3';
 		o.rmempty = false;
 
+		// Switching the protocol here keeps the endpoints, and those found for
+		// HTTP/3 may all be .1 addresses.
+		o = s.taboption('general', form.DummyValue, '_h2note', 'Адреса для HTTP/2');
+		o.depends('transport', 'h2');
+		o.default = 'Адреса 162.159.198.1 и 162.159.199.1 по HTTP/2 не работают. Укажите 162.159.198.2:443 ' +
+			'и 162.159.199.2:443 или найденные сканером по HTTP/2.';
+
 		o = s.taboption('general', form.Value, 'sni', 'SNI', 'Пусто – стандартный. Другое имя иногда проходит DPI.');
 		o.placeholder = 'consumer-masque.cloudflareclient.com';
 		o.datatype = 'hostname';

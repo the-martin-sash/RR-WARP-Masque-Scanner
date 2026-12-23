@@ -28,19 +28,35 @@ dump_logs() {
 mkdir -p /var/lock /var/run/ubus /tmp/run
 if command -v apk >/dev/null 2>&1; then PM=apk; else PM=opkg; fi
 
-RR_SUM=""
-if [ -n "$RR" ] && ls "$RR"/luci-app-rrws_*.ipk >/dev/null 2>&1 && [ "$PM" = opkg ]; then
-	step "RR WARP Scanner from the Routerich feed, installed first"
+step "a router of another architecture refuses the package"
+# The container is aarch64_generic, the package aarch64_cortex-a53.
+if [ "$PM" = apk ]; then
+	apk update >/dev/null
+	apk add --allow-untrusted "$PKGS"/luci-app-warp-masque-*.apk 2>&1 | tail -n 5
+else
 	opkg update >/dev/null
-	# Built for aarch64_cortex-a53; the container is aarch64_generic, which runs
-	# it. Once opkg.conf names any arch, only the named ones count, so all of
-	# them are listed.
+	opkg install "$PKGS"/luci-app-warp-masque_*.ipk 2>&1 | tail -n 5
+fi
+[ -e /usr/bin/warp-masque ] && fail "the package installed on a foreign architecture"
+
+# From here on the container passes for a Routerich router: its CPU runs
+# cortex-a53 code. Once opkg.conf names any arch, only the named ones count, so
+# all of them are listed.
+if [ "$PM" = apk ]; then
+	echo aarch64_cortex-a53 >> /etc/apk/arch
+	cat /etc/apk/arch
+else
 	cat >> /etc/opkg.conf <<'EOF'
 arch all 1
 arch noarch 1
 arch aarch64_generic 10
 arch aarch64_cortex-a53 20
 EOF
+fi
+
+RR_SUM=""
+if [ -n "$RR" ] && ls "$RR"/luci-app-rrws_*.ipk >/dev/null 2>&1 && [ "$PM" = opkg ]; then
+	step "RR WARP Scanner from the Routerich feed, installed first"
 	opkg install "$RR"/luci-app-rrws_*.ipk 2>&1 | tail -n 5
 	[ -x /usr/bin/rrws ] || fail "luci-app-rrws did not install"
 	RR_SUM=$(md5sum /usr/bin/rrws /usr/share/rpcd/ucode/luci.rrws /usr/share/luci/menu.d/rrws.json 2>/dev/null)
@@ -48,12 +64,10 @@ fi
 
 step "install luci-app-warp-masque"
 if [ "$PM" = apk ]; then
-	apk update >/dev/null
 	# kmod-tun's own postinst cannot load a module in a container; the host
 	# kernel already has TUN, so its failure is expected and ignored.
 	apk add --allow-untrusted "$PKGS"/luci-app-warp-masque-*.apk curl 2>&1 | tail -n 5
 else
-	[ -n "$RR_SUM" ] || opkg update >/dev/null
 	opkg install "$PKGS"/luci-app-warp-masque_*.ipk curl 2>&1 | tail -n 5
 fi
 for f in /usr/bin/warp-masque /usr/bin/warp-masque-register.sh /usr/share/rpcd/ucode/luci.warpmasque \
@@ -184,11 +198,33 @@ uci show firewall | grep -E "name='masque'|network='masque'|dest='masque'" || fa
 wait_log 'Connected to MASQUE server' "$m" 60 || fail "h3: no connection"
 check_iface h3
 
-step "interface over HTTP/2"
+# Each default address on its own: a dead one would hide behind its spare.
+for ep in 162.159.199.2:443 162.159.198.2:443; do
+	step "interface over HTTP/2 ($ep)"
+	m=$(mark)
+	ubus call $OBJ ifaceApply "{\"endpoint\":\"$ep\",\"transport\":\"h2\",\"sni\":\"\",\"pq\":false,\"ipv6\":false}"
+	wait_log 'over HTTP/2' "$m" 30 && wait_log "Connected to MASQUE server $ep" "$m" 60 || fail "h2: no connection to $ep"
+	check_iface "h2 $ep"
+done
+
+step "HTTP/2 without an endpoint: the defaults"
 m=$(mark)
-ubus call $OBJ ifaceApply '{"endpoint":"162.159.198.2:443","transport":"h2","sni":"","pq":false,"ipv6":false}'
-wait_log 'over HTTP/2' "$m" 30 && wait_log 'Connected to MASQUE server' "$m" 60 || fail "h2: no connection"
-check_iface h2
+uci -q delete network.masque.endpoint
+uci commit network
+ubus call network reload
+wait_log 'Connected to MASQUE server 162.159.19[89].2:443' "$m" 60 || fail "h2: no connection with an empty endpoint"
+check_iface "h2 default"
+ubus call $OBJ ifaceApply '{"endpoint":"","transport":"h2","sni":"","pq":false,"ipv6":false}' >/dev/null
+[ "$(uci -q get network.masque.endpoint)" = "162.159.198.2:443,162.159.199.2:443" ] || fail "h2: wrong default endpoints from the backend"
+
+# Not counted, printed in case Cloudflare changes it.
+for ep in 162.159.198.1:443 162.159.199.1:443; do
+	step "for the record: HTTP/2 to $ep"
+	m=$(mark)
+	ubus call $OBJ ifaceApply "{\"endpoint\":\"$ep\",\"transport\":\"h2\",\"sni\":\"\",\"pq\":false,\"ipv6\":false}" >/dev/null
+	if wait_log "Connected to MASQUE server $ep" "$m" 40; then echo "$ep takes MASQUE over HTTP/2"
+	else echo "$ep does not take MASQUE over HTTP/2:"; tail -n +"$((m + 1))" /tmp/netifd.log | tail -n 6; fi
+done
 
 step "post-quantum key exchange and IPv6"
 m=$(mark)

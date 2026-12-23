@@ -24,7 +24,7 @@ const network = {
 	getIfnameOf: (x) => x,
 	registerProtocol: (name, methods) => { registered = { name, methods }; return methods; }
 };
-const form = { Value: 'Value', Flag: 'Flag', ListValue: 'ListValue', DynamicList: 'DynamicList' };
+const form = { Value: 'Value', Flag: 'Flag', ListValue: 'ListValue', DynamicList: 'DynamicList', DummyValue: 'DummyValue' };
 load('protocol/masque.js', { uci, network, form, L: { toArray: (v) => Array.isArray(v) ? v : [ v ] } });
 
 assert.strictEqual(registered.name, 'masque');
@@ -34,9 +34,10 @@ assert.strictEqual(p.getIfname(), 'masque');
 assert.ok(p.isVirtual() && p.isFloating() && p.containsDevice('masque'));
 
 const opts = {};
-const s = { taboption(tab, cls, name) { return opts[name] = { tab, cls, name, value() {} }; } };
+const s = { taboption(tab, cls, name) { return opts[name] = { tab, cls, name, value() {}, depends(o, v) { this.dep = [ o, v ]; } }; } };
 p.renderFormOptions(s);
-assert.deepStrictEqual(Object.keys(opts), [ 'endpoint', 'transport', 'sni', 'ipv6', 'pq', 'mtu' ]);
+assert.deepStrictEqual(Object.keys(opts), [ 'endpoint', 'transport', '_h2note', 'sni', 'ipv6', 'pq', 'mtu' ]);
+assert.deepStrictEqual(opts._h2note.dep, [ 'transport', 'h2' ]);
 assert.deepStrictEqual(opts.endpoint.cfgvalue('masque'), [ '162.159.198.1:443', '162.159.199.2:500' ]);
 opts.endpoint.write('masque', [ '162.159.199.1:443', '[2606:4700:103::1]:443' ]);
 assert.strictEqual(conf.endpoint, '162.159.199.1:443,[2606:4700:103::1]:443');

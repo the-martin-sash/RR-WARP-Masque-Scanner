@@ -129,7 +129,7 @@ jobs:
         run: |
           set -e
           v="${{ steps.ver.outputs.version }}"
-          ipk="build/luci-app-warp-masque_${v}_all.ipk"
+          ipk="build/luci-app-warp-masque_${v}_aarch64_cortex-a53.ipk"
           apk="build/luci-app-warp-masque-${v}.apk"
           test -s "$ipk"
           test -s "$apk"
@@ -150,6 +150,10 @@ jobs:
           if grep -E 'rrws' /tmp/ipk/files; then echo "rrws files in the package"; exit 1; fi
           "$HOME/apk-tools/bin/apk" adbdump "$apk" | head -20
           "$HOME/apk-tools/bin/apk" adbdump "$apk" | grep -q 'name: luci-app-warp-masque'
+          # The engine is arm64 only, so the packages must say so.
+          "$HOME/apk-tools/bin/apk" adbdump "$apk" | grep -q 'arch: aarch64_cortex-a53'
+          tar -xzOf /tmp/ipk/control.tar.gz ./control > /tmp/ipk/control
+          grep -qx 'Architecture: aarch64_cortex-a53' /tmp/ipk/control
           tar -xzf /tmp/ipk/data.tar.gz -C /tmp/ipk ./usr/bin/warp-masque
           file /tmp/ipk/usr/bin/warp-masque
 

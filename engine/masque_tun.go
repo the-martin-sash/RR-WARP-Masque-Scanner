@@ -31,6 +31,8 @@ import (
 const (
 	defaultTunDev      = "warp"
 	defaultTunEndpoint = "162.159.198.1:443"
+	// Over HTTP/2 the .1 addresses do not take MASQUE, the .2 ones do.
+	defaultTunEndpointH2 = "162.159.198.2:443,162.159.199.2:443"
 	// Daily use, not a probe: a longer idle window than the scanner's 5 s, so a
 	// quiet link is not torn down between keepalives.
 	tunKeepalive     = 25 * time.Second
@@ -52,7 +54,7 @@ func runTunnelCmd(ctx context.Context, opts options) error {
 		return fmt.Errorf("-proto must be %s or %s, not %q", protoMASQUE, protoMASQUEH2, opts.proto)
 	}
 	h2 := opts.proto == protoMASQUEH2
-	endpoints, err := tunEndpoints(opts.endpoint)
+	endpoints, err := tunEndpoints(opts.endpoint, h2)
 	if err != nil {
 		return err
 	}
@@ -162,9 +164,12 @@ func runTunnelCmd(ctx context.Context, opts options) error {
 	return nil
 }
 
-func tunEndpoints(spec string) ([]string, error) {
+func tunEndpoints(spec string, h2 bool) ([]string, error) {
 	if strings.TrimSpace(spec) == "" {
 		spec = defaultTunEndpoint
+		if h2 {
+			spec = defaultTunEndpointH2
+		}
 	}
 	var out []string
 	for _, f := range strings.FieldsFunc(spec, func(r rune) bool { return r == ',' || r == ' ' }) {

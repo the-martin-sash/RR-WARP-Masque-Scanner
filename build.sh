@@ -22,6 +22,9 @@ PKG_NAME="luci-app-warp-masque"
 GO_BIN="warp-masque"
 # OpenWrt target: RouteRich is mediatek/filogic, aarch64_cortex-a53.
 GOARCH_TARGET="arm64"
+# The package carries that binary, so it is not "all": opkg and apk refuse it on
+# a router with another architecture instead of installing a dead engine.
+PKG_ARCH="aarch64_cortex-a53"
 
 # Go is not always on PATH in a bare WSL shell, and WSL interop puts the Windows
 if [ -x /usr/local/go/bin/go ]; then
@@ -45,7 +48,7 @@ next_version() {
 
 # Argument handling: the format may be given on its own (./build.sh ipk) or with
 # a version (./build.sh 0.3.1-r3 ipk). Treating a lone "ipk" as the version
-# produced "luci-app-warp-masque_ipk_all.ipk", so the format is detected first.
+# produced "luci-app-warp-masque_ipk_<arch>.ipk", so the format is detected first.
 if [ -n "${1:-}" ]; then
 	case "$1" in
 		ipk|apk|both) FMT="$1"; VERSION="" ;;
@@ -198,7 +201,7 @@ DESC="WARP MASQUE (luci-app-warp-masque). Registers a Cloudflare WARP account wi
 
 # ---------------------------------------------------------------- 3. ipk -----
 build_ipk() {
-	local OUT="$ROOT_DIR/build/${PKG_NAME}_${VERSION}_all.ipk"
+	local OUT="$ROOT_DIR/build/${PKG_NAME}_${VERSION}_${PKG_ARCH}.ipk"
 	tar -czf "$WORK/data.tar.gz" --owner=0 --group=0 --numeric-owner -C "$WORK/pkg" .
 
 	cat > "$WORK/control" <<EOF
@@ -208,7 +211,7 @@ Depends: ${DEPENDS}
 Section: luci
 Priority: optional
 Maintainer: the-martin-sash <https://github.com/the-martin-sash/luci-app-warp-masque>
-Architecture: all
+Architecture: ${PKG_ARCH}
 Installed-Size: ${INSTALLED_SIZE}
 Description: ${DESC}
 EOF
@@ -222,11 +225,10 @@ EOF
 rm -f /tmp/luci-indexcache* 2>/dev/null
 rm -rf /tmp/luci-modulecache 2>/dev/null
 
-# Architecture self-check, logged where a person will actually look on a foreign
-# router (logread). The package is mostly scripts and is therefore marked "all",
-# while the engine it carries is an aarch64 binary: on any other CPU the install
-# succeeds, the file lands, and the engine dies with "Exec format error" at the
-# first scan - which looks exactly like "the package does nothing".
+# Engine self-check, logged where a person will actually look (logread). The
+# package manager refuses a foreign architecture, but the install can be forced
+# or the file cut short on a full /overlay; the engine then dies at the first
+# scan, which looks exactly like "the package does nothing".
 ARCH_LOCAL=$(sed -n "s/^DISTRIB_ARCH='\(.*\)'/\1/p" /etc/openwrt_release 2>/dev/null)
 ENGINE_WORKS=no
 if [ -x /usr/bin/warp-masque ]; then
@@ -307,7 +309,7 @@ EOF
 	"$APK_BIN" mkpkg \
 		--info "name:${PKG_NAME}" \
 		--info "version:${VERSION}" \
-		--info "arch:noarch" \
+		--info "arch:${PKG_ARCH}" \
 		--info "description:${DESC}" \
 		--info "license:Apache-2.0" \
 		--info "origin:${PKG_NAME}" \

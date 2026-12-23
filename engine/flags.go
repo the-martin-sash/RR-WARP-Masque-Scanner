@@ -129,7 +129,7 @@ var (
 
 	tunnelGroup = flagGroup{"Tunnel", []flagSpec{
 		{"a", "account", "FILE", "WARP account file written by register"},
-		{"e", "endpoint", "ADDR[,ADDR...]", "MASQUE endpoints as ip:port, tried in order (default " + defaultTunEndpoint + ")"},
+		{"e", "endpoint", "ADDR[,ADDR...]", "MASQUE endpoints as ip:port, tried in order (default " + defaultTunEndpoint + ", for masque-h2 " + defaultTunEndpointH2 + ")"},
 		{"p", "proto", "masque|masque-h2", "transport: masque (HTTP/3 over QUIC) or masque-h2 (HTTP/2 over TCP)"},
 		{"", "dev", "NAME", "TUN device to create"},
 		{"", "mtu", "N", "MTU of the TUN device (default 1280)"},
