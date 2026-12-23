@@ -207,7 +207,7 @@ Version: ${VERSION}
 Depends: ${DEPENDS}
 Section: luci
 Priority: optional
-Maintainer: the-martin-sash <https://github.com/the-martin-sash/RR-WARP-Masque-Scanner>
+Maintainer: the-martin-sash <https://github.com/the-martin-sash/luci-app-warp-masque>
 Architecture: all
 Installed-Size: ${INSTALLED_SIZE}
 Description: ${DESC}
