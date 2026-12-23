@@ -30,7 +30,7 @@ const (
 	apiDevicesReachTimeout = 8 * time.Second
 )
 
-type dialFunc func(ctx context.Context, network, addr string) (net.Conn, error)
+type apiDialFunc func(ctx context.Context, network, addr string) (net.Conn, error)
 
 // apiRoute is one way to reach the API without a proxy or a tunnel.
 type apiRoute struct {
@@ -70,7 +70,7 @@ func (t apiHostTripper) RoundTrip(req *http.Request) (*http.Response, error) {
 
 // pinnedDial tries the known addresses of host first and its DNS name last.
 // Other hosts are dialed as usual.
-func pinnedDial(dial dialFunc, host string, addrs []string) dialFunc {
+func pinnedDial(dial apiDialFunc, host string, addrs []string) apiDialFunc {
 	return func(ctx context.Context, network, addr string) (net.Conn, error) {
 		name, port, err := net.SplitHostPort(addr)
 		if err != nil || name != host {
