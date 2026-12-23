@@ -46,6 +46,17 @@ jobs:
           go vet ./...
           go test ./...
 
+      # Cloudflare limits registrations per address, so a refusal of a shared
+      # GitHub runner does not fail the build; the log shows which name answered.
+      - name: Live WARP registration
+        continue-on-error: true
+        working-directory: engine
+        run: |
+          go run . register -no-outer -relay none -a /tmp/account.json 2>&1 | tee /tmp/register.log
+          grep -q 'api.devices.cloudflare.com: answers' /tmp/register.log
+          ! grep -q 'api.cloudflareclient.com: ' /tmp/register.log
+          python3 -c "import json;a=json.load(open('/tmp/account.json'));assert a['masque']['peer_public_key'];print('MASQUE device registered')"
+
       - name: Host tools (UPX, meson for apk-tools, ucode)
         run: |
           sudo apt-get update -qq
